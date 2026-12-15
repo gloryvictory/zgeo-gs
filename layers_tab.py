@@ -34,6 +34,7 @@ class LayersTab(QWidget):
     """Вкладка со таблицей слоёв GeoServer."""
 
     refresh_requested = pyqtSignal()
+    add_layer_requested = pyqtSignal(object, str)
 
     COLUMNS = (
         ("Слой", 170),
@@ -120,6 +121,12 @@ class LayersTab(QWidget):
         )
         self.table.setSortingEnabled(True)
         self.table.setWordWrap(False)
+        self.table.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu
+        )
+        self.table.customContextMenuRequested.connect(
+            self._on_context_menu_requested
+        )
         layout.addWidget(self.table, 1)
 
         bottom = QHBoxLayout()
@@ -203,9 +210,11 @@ class LayersTab(QWidget):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
-                if column == 0 and layer.error:
-                    item.setToolTip(layer.error)
-                    item.setForeground(QColor(ERROR_COLOR))
+                if column == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, layer)
+                    if layer.error:
+                        item.setToolTip(layer.error)
+                        item.setForeground(QColor(ERROR_COLOR))
                 self.table.setItem(row, column, item)
         self.table.setSortingEnabled(True)
 
@@ -220,6 +229,57 @@ class LayersTab(QWidget):
         self._message = text
         self._message_color = color or ""
         self._update_status()
+
+    # ----------------------------------------------------- контекстное меню
+
+    def _layer_at_row(self, row: int) -> Optional[LayerInfo]:
+        if row < 0 or row >= self.table.rowCount():
+            return None
+        item = self.table.item(row, 0)
+        if item is None:
+            return None
+        layer = item.data(Qt.ItemDataRole.UserRole)
+        return layer if isinstance(layer, LayerInfo) else None
+
+    def _create_context_menu(self, layer: LayerInfo) -> QMenu:
+        """Собрать меню «Добавить» для строки слоя."""
+
+        menu = QMenu(self)
+        add_menu = menu.addMenu("Добавить")
+        add_menu.setToolTipsVisible(True)
+        actions = {}
+        for kind, title in (
+            ("wms", "Как WMS"),
+            ("wfs", "Как WFS"),
+            ("wmts", "Как WMTS"),
+        ):
+            action = add_menu.addAction(title)
+            action.triggered.connect(
+                lambda _checked=False, k=kind, current=layer: (
+                    self.add_layer_requested.emit(current, k)
+                )
+            )
+            if kind == "wfs" and layer.type and not layer.is_vector:
+                action.setEnabled(False)
+                action.setToolTip(
+                    "WFS поддерживается только для векторных слоёв"
+                )
+            actions[kind] = action
+        self.add_wms_action = actions["wms"]
+        self.add_wfs_action = actions["wfs"]
+        self.add_wmts_action = actions["wmts"]
+        return menu
+
+    def _on_context_menu_requested(self, pos) -> None:
+        index = self.table.indexAt(pos)
+        if not index.isValid():
+            return
+        layer = self._layer_at_row(index.row())
+        if layer is None:
+            return
+        self.table.selectRow(index.row())
+        menu = self._create_context_menu(layer)
+        menu.exec(self.table.viewport().mapToGlobal(pos))
 
     # --------------------------------------------------------------- поиск
 

@@ -106,6 +106,12 @@ class LayerInfo:
 
         return ", ".join(self.styles)
 
+    @property
+    def is_vector(self) -> bool:
+        """Является ли слой векторным (по типу GeoServer)."""
+
+        return self.type == "Векторный"
+
 
 @dataclass
 class LayerCatalog:

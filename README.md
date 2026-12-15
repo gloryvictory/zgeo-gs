@@ -28,6 +28,13 @@
     пароль из ответа GeoServer не сохраняется и не показывается;
   - поле быстрого поиска сверху и кнопка **«Найти»** — таблица фильтруется
     по мере ввода, кнопка переходит к следующей подходящей строке;
+  - контекстное меню по правой кнопке мыши: **Добавить → Как WMS**,
+    **Как WFS**, **Как WMTS** — выбранный слой добавляется в проект QGIS
+    через OWS-сервисы GeoServer. Для растровых слоёв пункт «Как WFS»
+    недоступен;
+  - **Как WMS** использует `/wms`, **Как WFS** — `/wfs`, **Как WMTS** —
+    GeoWebCache `/gwc/service/wmts` (стиль, формат `image/png` и
+    TileMatrixSet подбираются по WMTS capabilities с учётом SRS слоя);
   - кнопка **«Экспорт»** внизу справа с выбором **Excel** (`.xlsx`) и
     **HTML** (`.html`); выгружаются видимые строки в текущем порядке.
 - Кнопка **«Обновить»** повторяет REST-запросы без разрыва соединения.
@@ -38,6 +45,8 @@
 
 - QGIS 3.16 или новее (включая QGIS 4 / Qt 6).
 - GeoServer 2.x или 3.x с включённым REST API.
+- Для добавления слоёв как WMTS нужен включённый GeoWebCache WMTS
+  (`/gwc/service/wmts`).
 - Доступ к REST API по HTTP или HTTPS.
 - Пользователь GeoServer с правами на чтение REST-ресурсов. Для стандартной
   установки подходит `admin` / `geoserver`.
@@ -96,8 +105,10 @@ powershell -ExecutionPolicy Bypass -File .\zgeo-gs\scripts\build_zip.ps1
    - в фоне загрузятся слои для вкладки **«Слои»**.
 6. На вкладке **«Слои»** найдите нужную запись через поле поиска и кнопку
    **«Найти»**, затем нажмите **«Экспорт»** и выберите **Excel** или **HTML**.
-7. Для повторного запроса нажмите **«Обновить»**.
-8. Для завершения сеанса нажмите **«Разъединить»** — точка станет красной,
+7. Чтобы добавить слой на карту, нажмите на строку правой кнопкой мыши и
+   выберите **Добавить → Как WMS**, **Как WFS** или **Как WMTS**.
+8. Для повторного запроса нажмите **«Обновить»**.
+9. Для завершения сеанса нажмите **«Разъединить»** — точка станет красной,
    а информация и таблица слоёв будут очищены.
 
 ### Что запрашивается
@@ -114,6 +125,11 @@ powershell -ExecutionPolicy Bypass -File .\zgeo-gs\scripts\build_zip.ps1
 | `/rest/workspaces/...` (ресурс слоя) | SRS, нативная SRS, заголовок, нативное имя |
 | `/rest/workspaces/{ws}/datastores/{store}.json` | параметры подключения БД (datastore) |
 | `/rest/workspaces/{ws}/coveragestores/{store}.json` | параметры хранилища (coveragestore) |
+| `/gwc/service/wmts?SERVICE=WMTS&REQUEST=GetCapabilities&VERSION=1.0.0` | параметры слоя для добавления как WMTS |
+
+При добавлении слоя в QGIS используются OWS-сервисы GeoServer: `/wms`,
+`/wfs` и `/gwc/service/wmts`. Плагин только читает capabilities и добавляет
+слой в проект, данные на сервере не изменяются.
 
 Запрос версии обязателен: он подтверждает соединение и правильность логина
 с паролем. Если для остальных ресурсов не хватает прав, плагин всё равно
@@ -128,9 +144,12 @@ powershell -ExecutionPolicy Bypass -File .\zgeo-gs\scripts\build_zip.ps1
 
 - Используется HTTP Basic-аутентификация. Для работы через интернет
   рекомендуется HTTPS.
-- Пароль не сохраняется в `QSettings` QGIS. В настройках сохраняются только
-  имя сервера и логин.
-- Плагин не выполняет изменяющих запросов: только `GET`.
+- Пароль не сохраняется в `QSettings` QGIS. В настройках плагина сохраняются
+  только имя сервера и логин.
+- При добавлении слоя в проект логин и пароль передаются в URI слоя QGIS для
+  Basic-аутентификации. Если проект сохраняется в файл, они попадут в источник
+  слоя.
+- Плагин не выполняет изменяющих запросов к GeoServer: только `GET`.
 
 ## Решение проблем
 
@@ -164,12 +183,14 @@ powershell -ExecutionPolicy Bypass -File .\zgeo-gs\scripts\build_zip.ps1
 
 - `geoserver_client.py` — REST-клиент без зависимостей от QGIS;
 - `panel.py` — панель с вкладками, фоновые задачи QgsTask;
-- `layers_tab.py` — вкладка «Слои»: таблица, поиск, экспорт;
+- `layers_tab.py` — вкладка «Слои»: таблица, поиск, экспорт, контекстное меню;
+- `layer_add.py` — добавление слоёв в проект QGIS как WMS, WFS или WMTS;
+- `wmts.py` — загрузка и разбор WMTS capabilities GeoWebCache без QGIS;
 - `layer_export.py` — запись `.xlsx` и HTML без внешних зависимостей;
 - `status_indicator.py` — индикатор в статусной строке;
 - `plugin.py`, `__init__.py` — регистрация плагина;
 - `scripts/build_zip.py` — сборка ZIP-архива;
-- `tests/` — юнит-тесты клиента, экспорта и структуры плагина.
+- `tests/` — юнит-тесты клиента, WMTS, экспорта и структуры плагина.
 
 Проверка синтаксиса и тестов:
 
@@ -177,6 +198,7 @@ powershell -ExecutionPolicy Bypass -File .\zgeo-gs\scripts\build_zip.ps1
 python -m py_compile .\zgeo-gs\__init__.py .\zgeo-gs\plugin.py `
     .\zgeo-gs\panel.py .\zgeo-gs\geoserver_client.py `
     .\zgeo-gs\layers_tab.py .\zgeo-gs\layer_export.py `
+    .\zgeo-gs\layer_add.py .\zgeo-gs\wmts.py `
     .\zgeo-gs\status_indicator.py
 
 python -m unittest discover -s .\zgeo-gs\tests -v

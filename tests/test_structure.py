@@ -15,6 +15,8 @@ REQUIRED_FILES = (
     "panel.py",
     "layers_tab.py",
     "layer_export.py",
+    "layer_add.py",
+    "wmts.py",
     "geoserver_client.py",
     "status_indicator.py",
     "metadata.txt",
@@ -49,6 +51,11 @@ class StructureTest(unittest.TestCase):
 
     def test_rest_client_has_no_qgis_dependency(self):
         text = (ROOT / "geoserver_client.py").read_text(encoding="utf-8")
+        self.assertNotIn("from qgis", text)
+        self.assertNotIn("import qgis", text)
+
+    def test_wmts_parser_has_no_qgis_dependency(self):
+        text = (ROOT / "wmts.py").read_text(encoding="utf-8")
         self.assertNotIn("from qgis", text)
         self.assertNotIn("import qgis", text)
 

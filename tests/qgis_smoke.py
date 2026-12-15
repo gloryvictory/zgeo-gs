@@ -27,17 +27,26 @@ package = importlib.util.module_from_spec(spec)
 sys.modules["zgeo_gs"] = package
 spec.loader.exec_module(package)
 
-from qgis.core import QgsApplication  # noqa: E402
+from qgis.core import QgsApplication, QgsDataSourceUri  # noqa: E402
 from qgis.gui import QgsStatusBar  # noqa: E402
-from qgis.PyQt.QtCore import QSettings  # noqa: E402
+from qgis.PyQt.QtCore import QSettings, Qt  # noqa: E402
 from qgis.PyQt.QtWidgets import QMainWindow, QStatusBar  # noqa: E402
 
 app = QgsApplication([], False)
 app.initQgis()
 
 from zgeo_gs.panel import ZGeoGsPanel  # noqa: E402
-from zgeo_gs.geoserver_client import LayerInfo  # noqa: E402
+from zgeo_gs.geoserver_client import GeoServerClient, LayerInfo  # noqa: E402
+from zgeo_gs.layer_add import (  # noqa: E402
+    LayerAddError,
+    build_wfs_uri,
+    build_wms_uri,
+    build_wmts_uri,
+    create_ows_layer,
+)
+from zgeo_gs.layers_tab import LayersTab  # noqa: E402
 from zgeo_gs.status_indicator import StatusIndicator  # noqa: E402
+from zgeo_gs.wmts import WmtsLayerSettings  # noqa: E402
 
 
 class FakeIface:
@@ -160,6 +169,127 @@ assert not any(
     layers_tab.table.isRowHidden(row)
     for row in range(layers_tab.table.rowCount())
 )
+
+# Контекстное меню «Добавить» → «Как WMS» / «Как WFS» / «Как WMTS»
+menu_tab = LayersTab(window)
+vector_layer = LayerInfo(
+    name="gdx2:field",
+    title="Месторождения",
+    type="Векторный",
+    srs="EPSG:3857",
+    default_style="polygon",
+)
+raster_layer = LayerInfo(
+    name="topp:dem",
+    title="Высоты",
+    type="Растровый",
+    srs="EPSG:4326",
+)
+menu_tab.set_layers([vector_layer, raster_layer])
+assert (
+    menu_tab.table.contextMenuPolicy()
+    == Qt.ContextMenuPolicy.CustomContextMenu
+)
+field_row = next(
+    row
+    for row in range(menu_tab.table.rowCount())
+    if menu_tab.table.item(row, 0).text() == "gdx2:field"
+)
+assert menu_tab._layer_at_row(field_row) is vector_layer
+
+menu = menu_tab._create_context_menu(vector_layer)
+top_actions = menu.actions()
+assert [action.text() for action in top_actions] == ["Добавить"]
+add_menu = top_actions[0].menu()
+assert add_menu is not None
+add_actions = add_menu.actions()
+assert [action.text() for action in add_actions] == [
+    "Как WMS",
+    "Как WFS",
+    "Как WMTS",
+]
+assert all(action.isEnabled() for action in add_actions)
+
+raster_menu = menu_tab._create_context_menu(raster_layer)
+raster_actions = raster_menu.actions()[0].menu().actions()
+assert [action.text() for action in raster_actions] == [
+    "Как WMS",
+    "Как WFS",
+    "Как WMTS",
+]
+assert raster_actions[0].isEnabled()
+assert not raster_actions[1].isEnabled()
+assert raster_actions[2].isEnabled()
+
+captured = []
+menu_tab.add_layer_requested.connect(
+    lambda layer, kind: captured.append((layer.name, kind))
+)
+for action in add_actions:
+    action.trigger()
+assert captured == [
+    ("gdx2:field", "wms"),
+    ("gdx2:field", "wfs"),
+    ("gdx2:field", "wmts"),
+], captured
+
+# URI для WMS, WFS и WMTS
+client = GeoServerClient(
+    "http://localhost:8080/geoserver", "admin", "geoserver"
+)
+
+
+def parse_encoded_uri(source):
+    uri = QgsDataSourceUri()
+    uri.setEncodedUri(source)
+    return uri
+
+
+wms_uri = parse_encoded_uri(build_wms_uri(client, vector_layer))
+assert wms_uri.param("url") == "http://localhost:8080/geoserver/wms"
+assert wms_uri.param("layers") == "gdx2:field"
+assert wms_uri.param("styles") == "polygon"
+assert wms_uri.param("format") == "image/png"
+assert wms_uri.param("crs") == "EPSG:3857"
+assert wms_uri.username() == "admin"
+assert wms_uri.password() == "geoserver"
+
+wfs_source = build_wfs_uri(client, vector_layer)
+assert "typename='gdx2:field'" in wfs_source, wfs_source
+assert "url='http://localhost:8080/geoserver/wfs'" in wfs_source, wfs_source
+assert "srsname='EPSG:3857'" in wfs_source, wfs_source
+assert "user='admin'" in wfs_source, wfs_source
+assert "password='geoserver'" in wfs_source, wfs_source
+
+wmts_settings = WmtsLayerSettings(
+    layer="gdx2:field",
+    style="polygon",
+    format="image/png",
+    tile_matrix_set="WebMercatorQuad",
+    crs="EPSG:3857",
+)
+wmts_uri = parse_encoded_uri(
+    build_wmts_uri(client, vector_layer, wmts_settings)
+)
+assert (
+    wmts_uri.param("url")
+    == "http://localhost:8080/geoserver/gwc/service/wmts"
+)
+assert wmts_uri.param("layers") == "gdx2:field"
+assert wmts_uri.param("styles") == "polygon"
+assert wmts_uri.param("format") == "image/png"
+assert wmts_uri.param("crs") == "EPSG:3857"
+assert wmts_uri.param("tileMatrixSet") == "WebMercatorQuad"
+assert wmts_uri.username() == "admin"
+assert wmts_uri.password() == "geoserver"
+
+try:
+    create_ows_layer(client, raster_layer, "wfs")
+    raise AssertionError("WFS для растрового слоя должен быть отклонён")
+except LayerAddError as error:
+    assert "векторных" in str(error), error
+
+menu_tab.deleteLater()
 
 panel.show()
 window.show()

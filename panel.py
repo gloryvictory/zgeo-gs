@@ -19,6 +19,7 @@ except AttributeError:  # QGIS 3.x
 from qgis.PyQt.QtCore import QSettings, Qt, pyqtSignal
 from qgis.PyQt.QtGui import QPalette
 from qgis.PyQt.QtWidgets import (
+    QApplication,
     QDockWidget,
     QFormLayout,
     QGroupBox,
@@ -41,6 +42,12 @@ from .geoserver_client import (
     GeoServerError,
     GeoServerInfo,
     LayerCatalog,
+    LayerInfo,
+)
+from .layer_add import (
+    KIND_LABELS,
+    LayerAddError,
+    add_layer_to_project,
 )
 from .layers_tab import LayersTab
 
@@ -137,6 +144,9 @@ class ZGeoGsPanel(QDockWidget):
         self.layers_tab = LayersTab(self)
         self.layers_tab.refresh_requested.connect(
             self._on_layers_refresh_clicked
+        )
+        self.layers_tab.add_layer_requested.connect(
+            self._on_add_layer_requested
         )
         self._tabs.addTab(self.layers_tab, "Слои")
         self._tabs.currentChanged.connect(self._on_tab_changed)
@@ -451,6 +461,47 @@ class ZGeoGsPanel(QDockWidget):
         if self._layers_task is not None:
             return
         self._start_layers_load()
+
+    def _on_add_layer_requested(self, layer: LayerInfo, kind: str) -> None:
+        if not isinstance(layer, LayerInfo):
+            return
+        if not self._connected or self._client is None:
+            QMessageBox.warning(
+                self,
+                "ZGeo-GS — добавление слоя",
+                "Сначала подключитесь к GeoServer на вкладке «Соединение».",
+            )
+            return
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        error_text = ""
+        added_name = ""
+        try:
+            added_name = add_layer_to_project(
+                self._client, layer, kind, self.iface
+            )
+        except LayerAddError as error:
+            error_text = str(error)
+        except Exception as error:  # noqa: BLE001 - не роняем панель
+            error_text = "Непредвиденная ошибка: {}".format(error)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        if error_text:
+            self._log_warning(error_text)
+            self.layers_tab.set_message(
+                "не удалось добавить {}: {}".format(layer.name, error_text),
+                ERROR_COLOR,
+            )
+            QMessageBox.warning(
+                self, "ZGeo-GS — добавление слоя", error_text
+            )
+            return
+
+        label = KIND_LABELS.get(kind, kind.upper())
+        self.layers_tab.set_message(
+            "добавлен {}: {}".format(label, added_name), CONNECTED_COLOR
+        )
 
     def _start_layers_load(self) -> None:
         client = self._client

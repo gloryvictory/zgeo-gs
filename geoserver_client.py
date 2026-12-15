@@ -1,0 +1,747 @@
+"""REST-клиент GeoServer без зависимостей от QGIS.
+
+Клиент обращается к GeoServer REST API по HTTP(S) с Basic-аутентификацией.
+Используется только стандартная библиотека Python, поэтому модуль можно
+тестировать обычным интерпретатором без запуска QGIS.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import socket
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from urllib.request import Request, urlopen
+
+DEFAULT_SERVER = "http://localhost:8080/geoserver"
+DEFAULT_LOGIN = "admin"
+DEFAULT_PASSWORD = "geoserver"
+DEFAULT_TIMEOUT = 10.0
+
+# Сколько слоёв обогащать подробностями за один запрос и сколько HTTP-запросов
+# выполнять параллельно. Ограничение защищает большие каталоги от сотен
+# последовательных обращений к серверу.
+MAX_LAYER_DETAILS = 200
+LAYER_DETAIL_WORKERS = 8
+
+
+class GeoServerError(Exception):
+    """Базовая ошибка взаимодействия с GeoServer."""
+
+
+class GeoServerConnectionError(GeoServerError):
+    """Сервер недоступен: сеть, DNS, таймаут."""
+
+
+class GeoServerAuthError(GeoServerError):
+    """Сервер отклонил логин или пароль."""
+
+
+class GeoServerResponseError(GeoServerError):
+    """Сервер вернул ошибку или неожиданный ответ."""
+
+
+@dataclass
+class GeoServerInfo:
+    """Информация, полученная из REST API GeoServer."""
+
+    server_url: str
+    version: Dict[str, str] = field(default_factory=dict)
+    status: List[Tuple[str, str]] = field(default_factory=list)
+    workspaces: List[str] = field(default_factory=list)
+    layers: List[str] = field(default_factory=list)
+    fetched_at: datetime = field(default_factory=datetime.now)
+    warnings: List[str] = field(default_factory=list)
+    raw: Dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def version_number(self) -> str:
+        """Версия GeoServer или пустая строка."""
+
+        return self.version.get("Version", "")
+
+
+_TYPE_LABELS = {
+    "VECTOR": "Векторный",
+    "RASTER": "Растровый",
+    "WMS": "WMS",
+    "WMTS": "WMTS",
+    "LAYERGROUP": "Группа слоёв",
+}
+
+
+@dataclass
+class LayerInfo:
+    """Подробные сведения об одном слое GeoServer."""
+
+    name: str
+    resource_name: str = ""
+    workspace: str = ""
+    type: str = ""
+    srs: str = ""
+    native_srs: str = ""
+    native_name: str = ""
+    title: str = ""
+    default_style: str = ""
+    styles: List[str] = field(default_factory=list)
+    store: str = ""
+    db_type: str = ""
+    host: str = ""
+    port: str = ""
+    database: str = ""
+    schema: str = ""
+    db_user: str = ""
+    modified: str = ""
+    error: str = ""
+
+    @property
+    def styles_text(self) -> str:
+        """Список стилей одной строкой для таблицы."""
+
+        return ", ".join(self.styles)
+
+
+@dataclass
+class LayerCatalog:
+    """Результат загрузки слоёв через REST API."""
+
+    layers: List[LayerInfo] = field(default_factory=list)
+    total: int = 0
+    warnings: List[str] = field(default_factory=list)
+
+
+def normalize_server_url(value: str) -> str:
+    """Привести адрес GeoServer к виду ``http://host/context``.
+
+    Поддерживаются адреса без схемы (``localhost:8080/geoserver``), адреса с
+    завершающим слешем и полные адреса REST API (``.../geoserver/rest``).
+    """
+
+    text = (value or "").strip()
+    if not text:
+        raise ValueError("Укажите имя сервера GeoServer.")
+
+    if "://" not in text:
+        text = "http://" + text
+
+    parts = urlsplit(text)
+    if parts.scheme not in ("http", "https"):
+        raise ValueError(
+            "Адрес сервера должен начинаться с http:// или https://."
+        )
+    if not parts.netloc or not parts.hostname:
+        raise ValueError("В адресе сервера не указан хост.")
+    if any(character.isspace() for character in parts.netloc):
+        raise ValueError("Адрес сервера не должен содержать пробелы.")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError(
+            "Укажите логин и пароль в отдельных полях, а не в адресе сервера."
+        )
+    try:
+        parts.port
+    except ValueError as error:
+        raise ValueError("В адресе сервера указан некорректный порт.") from error
+
+    path = parts.path.rstrip("/")
+    if path.endswith("/web"):
+        path = path[: -len("/web")].rstrip("/")
+
+    # Если вставили полный путь REST API, оставляем только контекст GeoServer.
+    segments = [segment for segment in path.split("/") if segment]
+    if "rest" in segments:
+        path = "/" + "/".join(segments[: segments.index("rest")])
+        path = path.rstrip("/")
+
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+
+
+class GeoServerClient:
+    """Минимальный клиент GeoServer REST API."""
+
+    def __init__(
+        self,
+        server: str,
+        login: str = DEFAULT_LOGIN,
+        password: str = DEFAULT_PASSWORD,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        self.server_url = normalize_server_url(server)
+        self.login = (login or "").strip()
+        self.password = password or ""
+        self.timeout = timeout
+        self.rest_url = self.server_url + "/rest"
+
+    def endpoint(self, path: str) -> str:
+        """Полный адрес REST-ресурса."""
+
+        return "{}/{}".format(self.rest_url, path.lstrip("/"))
+
+    def _headers(self) -> Dict[str, str]:
+        headers = {
+            "Accept": "application/json",
+            "User-Agent": "ZGeo-GS/QGIS",
+        }
+        if self.login:
+            credentials = "{}:{}".format(self.login, self.password)
+            token = base64.b64encode(credentials.encode("utf-8")).decode("ascii")
+            headers["Authorization"] = "Basic " + token
+        return headers
+
+    @staticmethod
+    def _http_error_detail(error: HTTPError) -> str:
+        try:
+            body = error.read(2048)
+        except OSError:
+            return ""
+        if not body:
+            return ""
+        text = body.decode("utf-8", errors="replace")
+        text = re.sub(r"<[^>]+>", " ", text)
+        text = re.sub(r"\s+", " ", text).strip()
+        if len(text) > 300:
+            text = text[:300].rstrip() + "…"
+        return text
+
+    def _get(self, path: str) -> bytes:
+        request = Request(
+            self.endpoint(path),
+            headers=self._headers(),
+            method="GET",
+        )
+        try:
+            with urlopen(request, timeout=self.timeout) as response:
+                return response.read()
+        except HTTPError as error:
+            detail = self._http_error_detail(error)
+            if error.code == 401:
+                raise GeoServerAuthError(
+                    "Сервер отклонил логин или пароль (HTTP 401)."
+                ) from error
+            if error.code == 403:
+                raise GeoServerAuthError(
+                    "Доступ запрещён (HTTP 403). Проверьте права пользователя."
+                ) from error
+            if error.code == 404:
+                raise GeoServerResponseError(
+                    "REST-ресурс не найден (HTTP 404). "
+                    "Проверьте адрес и контекст GeoServer."
+                ) from error
+            message = "Сервер вернул ошибку HTTP {}.".format(error.code)
+            if detail:
+                message += " " + detail
+            raise GeoServerResponseError(message) from error
+        except (URLError, OSError) as error:
+            reason = getattr(error, "reason", error)
+            if isinstance(reason, (socket.timeout, TimeoutError)) or isinstance(
+                error, (socket.timeout, TimeoutError)
+            ):
+                raise GeoServerConnectionError(
+                    "Превышено время ожидания ответа сервера."
+                ) from error
+            raise GeoServerConnectionError(
+                "Не удалось подключиться к серверу: {}.".format(reason)
+            ) from error
+        except ValueError as error:
+            raise GeoServerConnectionError(
+                "Некорректный адрес сервера: {}.".format(error)
+            ) from error
+
+    def _get_json(self, path: str) -> Dict[str, Any]:
+        raw = self._get(path)
+        if not raw.strip():
+            raise GeoServerResponseError(
+                "Сервер вернул пустой ответ на запрос /rest/{}.".format(path)
+            )
+        try:
+            payload = json.loads(raw.decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise GeoServerResponseError(
+                "Сервер вернул не JSON на запрос /rest/{}.".format(path)
+            ) from error
+        if not isinstance(payload, dict):
+            raise GeoServerResponseError(
+                "Неожиданный формат JSON в ответе /rest/{}.".format(path)
+            )
+        return payload
+
+    def fetch_info(self) -> GeoServerInfo:
+        """Получить версию, состояние, рабочие области и слои.
+
+        Ответ ``about/version.json`` обязателен: он подтверждает соединение и
+        правильность логина с паролем. Остальные запросы необязательны — если
+        пользователю не хватает прав, информация по ним пропускается с
+        предупреждением.
+        """
+
+        version_payload = self._get_json("about/version.json")
+        version = _parse_version(version_payload)
+        info = GeoServerInfo(
+            server_url=self.server_url,
+            version=version,
+            fetched_at=datetime.now(),
+        )
+        info.raw["about/version.json"] = version_payload
+        if not version:
+            info.warnings.append(
+                "Сервер вернул ответ без сведений о версии GeoServer."
+            )
+
+        optional_requests = (
+            (
+                "about/status.json",
+                "состояние компонентов",
+                lambda payload: _parse_status(payload),
+                "status",
+            ),
+            (
+                "workspaces.json",
+                "рабочие области",
+                lambda payload: _names_from(payload, "workspaces", "workspace"),
+                "workspaces",
+            ),
+            (
+                "layers.json",
+                "слои",
+                lambda payload: _names_from(payload, "layers", "layer"),
+                "layers",
+            ),
+        )
+
+        for path, label, parser, attribute in optional_requests:
+            try:
+                payload = self._get_json(path)
+            except GeoServerError as error:
+                info.warnings.append(
+                    "Не удалось получить {}: {}".format(label, error)
+                )
+                continue
+            info.raw[path] = payload
+            try:
+                setattr(info, attribute, parser(payload))
+            except (TypeError, ValueError, KeyError) as error:
+                info.warnings.append(
+                    "Не удалось разобрать ответ /rest/{}: {}".format(path, error)
+                )
+
+        return info
+
+    def fetch_layers(self, limit: int = MAX_LAYER_DETAILS) -> LayerCatalog:
+        """Загрузить слои и подробности о каждом.
+
+        Сначала запрашивается ``/rest/layers.json``, затем для каждого слоя —
+        его описание и описание ресурса (feature type или coverage). Запросы
+        выполняются параллельно. Чтобы не перегружать сервер, подробности
+        собираются только для первых ``limit`` слоёв; при ``limit <= 0``
+        ограничение отключается.
+        """
+
+        payload = self._get_json("layers.json")
+        names = _names_from(payload, "layers", "layer")
+        catalog = LayerCatalog(total=len(names))
+        if not names:
+            return catalog
+
+        selected = names[:limit] if limit > 0 else names
+        if len(selected) < len(names):
+            catalog.warnings.append(
+                "Показаны первые {} из {} слоёв.".format(
+                    len(selected), len(names)
+                )
+            )
+
+        workers = min(LAYER_DETAIL_WORKERS, len(selected))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            results = list(executor.map(self._fetch_layer, selected))
+
+            # Параметры подключения запрашиваются один раз на хранилище,
+            # даже если из него опубликовано много слоёв.
+            store_paths = sorted(
+                {store_path for _, store_path in results if store_path}
+            )
+            stores = dict(
+                zip(store_paths, executor.map(self._fetch_store, store_paths))
+            )
+
+        catalog.layers = []
+        for info, store_path in results:
+            _apply_store_details(info, stores.get(store_path) or {})
+            catalog.layers.append(info)
+
+        failed = sum(1 for layer in catalog.layers if layer.error)
+        if failed:
+            catalog.warnings.append(
+                "Не удалось получить сведения о {} слоях.".format(failed)
+            )
+        return catalog
+
+    def _fetch_layer(self, name: str) -> Tuple[LayerInfo, str]:
+        """Запросить подробности одного слоя.
+
+        Возвращает сведения о слое и путь к описанию его хранилища (или
+        пустую строку). Ошибки не прерывают загрузку каталога: они сохраняются
+        в :attr:`LayerInfo.error`, а строка остаётся в таблице.
+        """
+
+        info = LayerInfo(
+            name=name,
+            resource_name=name.split(":", 1)[-1],
+            workspace=name.split(":", 1)[0] if ":" in name else "",
+        )
+        try:
+            payload = self._get_json(
+                "layers/{}.json".format(quote(name, safe=":"))
+            )
+        except GeoServerError as error:
+            info.error = str(error)
+            return info, ""
+
+        layer = payload.get("layer")
+        if not isinstance(layer, dict):
+            info.error = "Неожиданный формат описания слоя."
+            return info, ""
+
+        info.type = _layer_type_label(layer.get("type"))
+        info.modified = _as_text(layer.get("dateModified"))
+
+        default_style = layer.get("defaultStyle")
+        if isinstance(default_style, dict):
+            info.default_style = _as_text(default_style.get("name"))
+        info.styles = _style_names(layer.get("styles"))
+
+        resource = layer.get("resource")
+        if not isinstance(resource, dict):
+            return info, ""
+
+        href = _as_text(resource.get("href"))
+        info.store = _store_from_href(href)
+        if not info.workspace:
+            info.workspace = _workspace_from_href(href)
+
+        path = _relative_rest_path(href)
+        if not path:
+            return info, ""
+        try:
+            resource_payload = self._get_json(path)
+        except GeoServerError:
+            return info, _store_path_from_resource_path(path)
+
+        store_path = _apply_resource_details(info, resource_payload)
+        if not store_path:
+            store_path = _store_path_from_resource_path(path)
+        return info, store_path
+
+    def _fetch_store(self, path: str) -> Dict[str, str]:
+        """Параметры подключения хранилища (datastore / coveragestore)."""
+
+        try:
+            payload = self._get_json(path)
+        except GeoServerError:
+            return {}
+        return _connection_parameters(payload)
+
+
+def _as_list(value: Any) -> List[Any]:
+    if value is None or value == "":
+        return []
+    if isinstance(value, list):
+        return value
+    if isinstance(value, dict):
+        return [value]
+    return []
+
+
+def _as_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "да" if value else "нет"
+    if isinstance(value, (str, int, float)):
+        return str(value)
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _about_resources(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    about = payload.get("about")
+    if not isinstance(about, dict):
+        return []
+    return [
+        item for item in _as_list(about.get("resource")) if isinstance(item, dict)
+    ]
+
+
+def _parse_version(payload: Dict[str, Any]) -> Dict[str, str]:
+    resources = _about_resources(payload)
+    target: Optional[Dict[str, Any]] = None
+    for item in resources:
+        name = _as_text(item.get("@name") or item.get("name")).lower()
+        if name == "geoserver":
+            target = item
+            break
+    if target is None and resources:
+        target = resources[0]
+    if target is None:
+        return {}
+
+    aliases = {
+        "version": "Version",
+        "git-revision": "Git-Revision",
+        "build-timestamp": "Build-Timestamp",
+        "java-version": "Java-Version",
+        "operating-system": "Operating-System",
+    }
+    result: Dict[str, str] = {}
+    for key, value in target.items():
+        if str(key).startswith("@"):
+            continue
+        text = _as_text(value)
+        if text:
+            canonical = aliases.get(str(key).lower(), str(key))
+            result[canonical] = text
+    return result
+
+
+def _parse_status(payload: Dict[str, Any]) -> List[Tuple[str, str]]:
+    result: List[Tuple[str, str]] = []
+    seen = set()
+
+    def add(name: str, status: str) -> None:
+        if not name or name in seen:
+            return
+        seen.add(name)
+        result.append((name, status or "—"))
+
+    # Старый формат: about.resource с полем Status.
+    for item in _about_resources(payload):
+        name = _as_text(item.get("@name") or item.get("name"))
+        status = _as_text(item.get("Status") or item.get("status"))
+        if name and status:
+            add(name, status)
+
+    # GeoServer 2.2x/2.3x: statuss.status — список компонентов с href.
+    statuss = payload.get("statuss")
+    if isinstance(statuss, dict):
+        for item in _as_list(statuss.get("status")):
+            if isinstance(item, str):
+                add(item, "")
+                continue
+            if not isinstance(item, dict):
+                continue
+            name = _as_text(item.get("name") or item.get("@name"))
+            status = _as_text(
+                item.get("Status")
+                or item.get("status")
+                or item.get("statusText")
+            )
+            add(name, status)
+
+    return result
+
+
+def _names_from(payload: Dict[str, Any], section: str, child: str) -> List[str]:
+    container = payload.get(section)
+    if not isinstance(container, dict):
+        return []
+    names: List[str] = []
+    for item in _as_list(container.get(child)):
+        if isinstance(item, str):
+            name = item
+        elif isinstance(item, dict):
+            name = _as_text(
+                item.get("name") or item.get("Name") or item.get("@name")
+            )
+        else:
+            name = ""
+        if name:
+            names.append(name)
+    return sorted(set(names), key=str.casefold)
+
+
+def _layer_type_label(value: Any) -> str:
+    text = _as_text(value).strip()
+    if not text:
+        return ""
+    return _TYPE_LABELS.get(text.upper(), text)
+
+
+def _style_names(styles: Any) -> List[str]:
+    if not isinstance(styles, dict):
+        return []
+    names: List[str] = []
+    for item in _as_list(styles.get("style")):
+        if isinstance(item, dict):
+            name = _as_text(item.get("name") or item.get("@name"))
+        else:
+            name = _as_text(item)
+        if name:
+            names.append(name)
+    return names
+
+
+_HREF_WORKSPACE_RE = re.compile(r"/workspaces/([^/]+)/")
+_HREF_STORE_RE = re.compile(r"/(?:datastores|coveragestores)/([^/]+)/")
+
+
+def _workspace_from_href(href: str) -> str:
+    match = _HREF_WORKSPACE_RE.search(unquote(href or ""))
+    return match.group(1) if match else ""
+
+
+def _store_from_href(href: str) -> str:
+    match = _HREF_STORE_RE.search(unquote(href or ""))
+    return match.group(1) if match else ""
+
+
+def _relative_rest_path(href: str) -> str:
+    """Вырезать из ссылки GeoServer путь относительно ``/rest/``.
+
+    Путь возвращается в исходном процентном кодировании, чтобы его можно было
+    безопасно запросить повторно.
+    """
+
+    if not href:
+        return ""
+    path = urlsplit(href).path
+    marker = "/rest/"
+    index = path.find(marker)
+    if index < 0:
+        return ""
+    return path[index + len(marker):]
+
+
+def _store_path_from_resource_path(path: str) -> str:
+    """Путь к хранилищу по пути ресурса (запасной вариант)."""
+
+    match = re.match(
+        r"(workspaces/[^/]+/(?:datastores|coveragestores)/[^/]+)/",
+        path or "",
+    )
+    if not match:
+        return ""
+    return match.group(1) + ".json"
+
+
+def _crs_text(value: Any) -> str:
+    if isinstance(value, dict):
+        return _as_text(value.get("$") or value.get("crs") or "")
+    return _as_text(value)
+
+
+_EPSG_AUTHORITY_RE = re.compile(
+    r'AUTHORITY\s*\[\s*"EPSG"\s*,\s*"(\d+)"\s*\]', re.IGNORECASE
+)
+
+
+def _native_srs(resource: Dict[str, Any]) -> str:
+    """Нативная система координат ресурса.
+
+    В JSON GeoServer она лежит в ``nativeBoundingBox.crs`` (строкой или
+    объектом ``{"$": "EPSG:..."}``). Если поля нет, код EPSG извлекается из
+    WKT в ``nativeCRS``.
+    """
+
+    bbox = resource.get("nativeBoundingBox")
+    if isinstance(bbox, dict):
+        text = _crs_text(bbox.get("crs")).strip()
+        if text:
+            return text
+
+    native = resource.get("nativeCRS")
+    if isinstance(native, dict):
+        text = _as_text(native.get("$")).strip()
+    else:
+        text = _as_text(native).strip()
+    if not text:
+        return ""
+    if text.upper().startswith("EPSG:") or text.startswith("urn:"):
+        return text
+    matches = _EPSG_AUTHORITY_RE.findall(text)
+    if matches:
+        return "EPSG:" + matches[-1]
+    return ""
+
+
+def _apply_resource_details(
+    info: LayerInfo, payload: Dict[str, Any]
+) -> str:
+    """Заполнить поля из описания ресурса; вернуть путь к хранилищу."""
+
+    resource: Optional[Dict[str, Any]] = None
+    for key in ("featureType", "coverage", "wmsLayer", "wmtsLayer"):
+        candidate = payload.get(key)
+        if isinstance(candidate, dict):
+            resource = candidate
+            break
+    if resource is None:
+        return ""
+
+    short_name = _as_text(resource.get("name"))
+    if short_name:
+        info.resource_name = short_name
+    info.title = _as_text(resource.get("title") or resource.get("name"))
+    info.srs = _as_text(resource.get("srs") or resource.get("nativeSRS"))
+    info.native_name = _as_text(
+        resource.get("nativeName") or resource.get("name")
+    )
+    info.native_srs = _native_srs(resource)
+
+    store = resource.get("store")
+    if isinstance(store, dict):
+        return _relative_rest_path(_as_text(store.get("href")))
+    return ""
+
+
+def _connection_parameters(payload: Dict[str, Any]) -> Dict[str, str]:
+    """Разобрать ``connectionParameters`` из описания хранилища.
+
+    GeoServer возвращает их списком ``entry`` из ``{"@key": ..., "$": ...}``
+    либо словарём (в старых версиях). Пароль в результат не включается.
+    """
+
+    store = payload.get("dataStore") or payload.get("coverageStore")
+    if not isinstance(store, dict):
+        return {}
+    raw = store.get("connectionParameters")
+    if not isinstance(raw, dict):
+        return {}
+
+    entries = raw.get("entry", raw)
+    if isinstance(entries, dict):
+        if "@key" in entries:
+            entries = [entries]
+        else:
+            entries = [
+                {"@key": key, "$": value}
+                for key, value in entries.items()
+            ]
+
+    params: Dict[str, str] = {}
+    allowed = ("host", "port", "database", "schema", "user", "dbtype")
+    for item in _as_list(entries):
+        if not isinstance(item, dict):
+            continue
+        key = _as_text(
+            item.get("@key") or item.get("key") or item.get("name")
+        ).lower()
+        if key not in allowed:
+            continue
+        value = item.get("$")
+        if value is None:
+            value = item.get("value")
+        params[key] = _as_text(value)
+    return params
+
+
+def _apply_store_details(info: LayerInfo, params: Dict[str, str]) -> None:
+    info.host = params.get("host", "")
+    info.port = params.get("port", "")
+    info.database = params.get("database", "")
+    info.schema = params.get("schema", "")
+    info.db_user = params.get("user", "")
+    info.db_type = params.get("dbtype", "")
+

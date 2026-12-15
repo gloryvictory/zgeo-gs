@@ -1,0 +1,583 @@
+"""Тесты REST-клиента GeoServer без запуска QGIS."""
+
+from __future__ import annotations
+
+import base64
+import json
+import socket
+import sys
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Dict, Optional, Tuple
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from geoserver_client import (  # noqa: E402
+    GeoServerAuthError,
+    GeoServerClient,
+    GeoServerConnectionError,
+    GeoServerResponseError,
+    normalize_server_url,
+)
+
+Route = Tuple[int, str, str]
+
+
+def _auth(login: str, password: str) -> str:
+    token = base64.b64encode(
+        "{}:{}".format(login, password).encode("utf-8")
+    ).decode("ascii")
+    return "Basic " + token
+
+
+def _json_route(payload: dict) -> Route:
+    return (200, json.dumps(payload, ensure_ascii=False), "application/json")
+
+
+VERSION = {
+    "about": {
+        "resource": [
+            {
+                "@name": "GeoServer",
+                "Version": "2.25.0",
+                "Git-Revision": "abc123",
+                "Build-Timestamp": "2024-01-01 10:00",
+                "Java-Version": "17.0.9",
+                "Operating-System": "Linux",
+            }
+        ]
+    }
+}
+STATUS = {
+    "about": {
+        "resource": [
+            {"@name": "GeoServer", "Status": "OK"},
+            {"@name": "GeoTools", "Status": "OK"},
+        ]
+    }
+}
+WORKSPACES = {"workspaces": {"workspace": [{"name": "topp"}, {"name": "cite"}]}}
+LAYERS = {
+    "layers": {
+        "layer": [{"name": "topp:states"}, {"name": "cite:roads"}]
+    }
+}
+
+LAYER_DETAILS = {
+    "/geoserver/rest/layers/cite:roads.json": {
+        "layer": {
+            "name": "roads",
+            "type": "VECTOR",
+            "defaultStyle": {"name": "line"},
+            "styles": {"style": [{"name": "line"}, {"name": "highway"}]},
+            "resource": {
+                "@class": "featureType",
+                "name": "cite:roads",
+                "href": (
+                    "http://example.org/geoserver/rest/workspaces/cite/"
+                    "datastores/cite_store/featuretypes/roads.json"
+                ),
+            },
+            "dateModified": "2024-02-02 10:00:00.000 UTC",
+        }
+    },
+    "/geoserver/rest/layers/topp:states.json": {
+        "layer": {
+            "name": "states",
+            "type": "RASTER",
+            "defaultStyle": {"name": "raster"},
+            "resource": {
+                "@class": "coverage",
+                "name": "topp:states",
+                "href": (
+                    "http://example.org/geoserver/rest/workspaces/topp/"
+                    "coveragestores/states/coverages/states.json"
+                ),
+            },
+        }
+    },
+    "/geoserver/rest/workspaces/cite/datastores/cite_store/"
+    "featuretypes/roads.json": {
+        "featureType": {
+            "name": "roads",
+            "nativeName": "roads_table",
+            "title": "Дороги",
+            "srs": "EPSG:4326",
+            "nativeBoundingBox": {"crs": {"@class": "geographic", "$": "EPSG:4326"}},
+            "store": {
+                "@class": "dataStore",
+                "name": "cite:cite_store",
+                "href": (
+                    "http://example.org/geoserver/rest/workspaces/cite/"
+                    "datastores/cite_store.json"
+                ),
+            },
+        }
+    },
+    "/geoserver/rest/workspaces/topp/coveragestores/states/"
+    "coverages/states.json": {
+        "coverage": {
+            "name": "states",
+            "nativeName": "states_grid",
+            "title": "Штаты",
+            "srs": "EPSG:3857",
+            "nativeBoundingBox": {"crs": "EPSG:4326"},
+            "store": {
+                "@class": "coverageStore",
+                "name": "topp:states",
+                "href": (
+                    "http://example.org/geoserver/rest/workspaces/topp/"
+                    "coveragestores/states.json"
+                ),
+            },
+        }
+    },
+    "/geoserver/rest/workspaces/cite/datastores/cite_store.json": {
+        "dataStore": {
+            "name": "cite_store",
+            "type": "PostGIS",
+            "connectionParameters": {
+                "entry": [
+                    {"@key": "host", "$": "db.example.org"},
+                    {"@key": "port", "$": "5432"},
+                    {"@key": "database", "$": "catalog"},
+                    {"@key": "schema", "$": "public"},
+                    {"@key": "user", "$": "gis_reader"},
+                    {"@key": "dbtype", "$": "postgis"},
+                    {"@key": "passwd", "$": "top-secret"},
+                ]
+            },
+        }
+    },
+    "/geoserver/rest/workspaces/topp/coveragestores/states.json": {
+        "coverageStore": {
+            "name": "states",
+            "type": "GeoTIFF",
+            "connectionParameters": {
+                "entry": [
+                    {"@key": "url", "$": "file:states.tif"},
+                    {"@key": "namespace", "$": "topp"},
+                ]
+            },
+        }
+    },
+}
+
+
+class FakeGeoServer:
+    """Небольшой HTTP-сервер, имитирующий REST API GeoServer."""
+
+    def __init__(
+        self,
+        routes: Dict[str, Route],
+        login: str = "admin",
+        password: str = "geoserver",
+    ) -> None:
+        self.routes = routes
+        self.expected_auth = _auth(login, password)
+        self.requests = []
+        handler = self._make_handler()
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, daemon=True
+        )
+        self.thread.start()
+        self.port = self.server.server_address[1]
+        self.url = "http://127.0.0.1:{}/geoserver".format(self.port)
+
+    def _make_handler(self):
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 - HTTP API
+                outer.requests.append(self.path)
+                if self.headers.get("Authorization") != outer.expected_auth:
+                    self.send_response(401)
+                    self.send_header(
+                        "WWW-Authenticate", 'Basic realm="GeoServer"'
+                    )
+                    self.end_headers()
+                    return
+
+                path = self.path.split("?", 1)[0]
+                route = outer.routes.get(path)
+                if route is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+
+                status, body, content_type = route
+                payload = body.encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+        return Handler
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+
+class NormalizeServerUrlTest(unittest.TestCase):
+    def test_adds_scheme_and_strips_trailing_slash(self):
+        self.assertEqual(
+            normalize_server_url("localhost:8080/geoserver/"),
+            "http://localhost:8080/geoserver",
+        )
+
+    def test_strips_rest_suffix(self):
+        self.assertEqual(
+            normalize_server_url("https://example.org/geoserver/rest/"),
+            "https://example.org/geoserver",
+        )
+        self.assertEqual(
+            normalize_server_url(
+                "https://example.org/geoserver/rest/about/version.json"
+            ),
+            "https://example.org/geoserver",
+        )
+
+    def test_strips_web_interface_suffix(self):
+        self.assertEqual(
+            normalize_server_url("http://example.org/geoserver/web/"),
+            "http://example.org/geoserver",
+        )
+
+    def test_rejects_empty_and_unsupported_scheme(self):
+        with self.assertRaises(ValueError):
+            normalize_server_url("")
+        with self.assertRaises(ValueError):
+            normalize_server_url("ftp://example.org/geoserver")
+        with self.assertRaises(ValueError):
+            normalize_server_url("http://")
+
+    def test_rejects_credentials_and_bad_port(self):
+        with self.assertRaises(ValueError):
+            normalize_server_url(
+                "http://admin:geoserver@example.org/geoserver"
+            )
+        with self.assertRaises(ValueError):
+            normalize_server_url("http://example.org:not-a-port/geoserver")
+
+
+class GeoServerClientTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.server: Optional[FakeGeoServer] = None
+
+    def tearDown(self) -> None:
+        if self.server is not None:
+            self.server.close()
+
+    def _start(
+        self,
+        routes: Dict[str, Route],
+        login: str = "admin",
+        password: str = "geoserver",
+    ) -> FakeGeoServer:
+        self.server = FakeGeoServer(routes, login, password)
+        return self.server
+
+    def _routes(self) -> Dict[str, Route]:
+        return {
+            "/geoserver/rest/about/version.json": _json_route(VERSION),
+            "/geoserver/rest/about/status.json": _json_route(STATUS),
+            "/geoserver/rest/workspaces.json": _json_route(WORKSPACES),
+            "/geoserver/rest/layers.json": _json_route(LAYERS),
+        }
+
+    def _layer_routes(self) -> Dict[str, Route]:
+        routes = self._routes()
+        for path, payload in LAYER_DETAILS.items():
+            routes[path] = _json_route(payload)
+        return routes
+
+    def test_fetch_layers(self):
+        server = self._start(self._layer_routes())
+
+        catalog = GeoServerClient(server.url).fetch_layers()
+
+        self.assertEqual(catalog.total, 2)
+        self.assertEqual(
+            [layer.name for layer in catalog.layers],
+            ["cite:roads", "topp:states"],
+        )
+
+        roads, states = catalog.layers
+        self.assertEqual(roads.resource_name, "roads")
+        self.assertEqual(roads.workspace, "cite")
+        self.assertEqual(roads.type, "Векторный")
+        self.assertEqual(roads.srs, "EPSG:4326")
+        self.assertEqual(roads.native_srs, "EPSG:4326")
+        self.assertEqual(roads.native_name, "roads_table")
+        self.assertEqual(roads.title, "Дороги")
+        self.assertEqual(roads.default_style, "line")
+        self.assertEqual(roads.styles, ["line", "highway"])
+        self.assertEqual(roads.styles_text, "line, highway")
+        self.assertEqual(roads.store, "cite_store")
+        self.assertEqual(roads.db_type, "postgis")
+        self.assertEqual(roads.host, "db.example.org")
+        self.assertEqual(roads.port, "5432")
+        self.assertEqual(roads.database, "catalog")
+        self.assertEqual(roads.schema, "public")
+        self.assertEqual(roads.db_user, "gis_reader")
+        self.assertEqual(roads.modified, "2024-02-02 10:00:00.000 UTC")
+        self.assertEqual(roads.error, "")
+
+        self.assertEqual(states.resource_name, "states")
+        self.assertEqual(states.type, "Растровый")
+        self.assertEqual(states.srs, "EPSG:3857")
+        self.assertEqual(states.native_srs, "EPSG:4326")
+        self.assertEqual(states.native_name, "states_grid")
+        self.assertEqual(states.title, "Штаты")
+        self.assertEqual(states.store, "states")
+        # У растрового хранилища нет параметров БД — поля остаются пустыми.
+        self.assertEqual(states.db_type, "")
+        self.assertEqual(states.host, "")
+        self.assertEqual(states.database, "")
+        self.assertEqual(catalog.warnings, [])
+
+    def test_store_parameters_are_requested_once(self):
+        routes = self._layer_routes()
+        roads_detail = LAYER_DETAILS["/geoserver/rest/layers/cite:roads.json"]
+        roads2 = {"layer": dict(roads_detail["layer"], name="roads2")}
+        routes["/geoserver/rest/layers/cite:roads2.json"] = _json_route(roads2)
+        routes["/geoserver/rest/layers.json"] = _json_route(
+            {
+                "layers": {
+                    "layer": [
+                        {"name": "cite:roads"},
+                        {"name": "cite:roads2"},
+                    ]
+                }
+            }
+        )
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_layers()
+
+        self.assertEqual(len(catalog.layers), 2)
+        # Два слоя из одного хранилища не должны запрашивать его дважды.
+        store_requests = [
+            path
+            for path in server.requests
+            if path.endswith("/datastores/cite_store.json")
+        ]
+        self.assertEqual(len(store_requests), 1)
+        self.assertTrue(
+            all(layer.host == "db.example.org" for layer in catalog.layers)
+        )
+
+    def test_native_srs_falls_back_to_native_crs(self):
+        routes = self._layer_routes()
+        resource_path = (
+            "/geoserver/rest/workspaces/cite/datastores/cite_store/"
+            "featuretypes/roads.json"
+        )
+        routes[resource_path] = _json_route(
+            {
+                "featureType": {
+                    "name": "roads",
+                    "nativeName": "roads_table",
+                    "title": "Дороги",
+                    "srs": "EPSG:4326",
+                    "nativeCRS": (
+                        'PROJCS["WGS 84 / Pseudo-Mercator", '
+                        'GEOGCS["WGS 84", AUTHORITY["EPSG","4326"]], '
+                        'AUTHORITY["EPSG","3857"]]'
+                    ),
+                }
+            }
+        )
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_layers()
+
+        roads = catalog.layers[0]
+        self.assertEqual(roads.native_srs, "EPSG:3857")
+        # Хранилище берётся из пути ресурса, даже если ссылки store нет.
+        self.assertEqual(roads.host, "db.example.org")
+
+    def test_fetch_layers_limit(self):
+        server = self._start(self._layer_routes())
+
+        catalog = GeoServerClient(server.url).fetch_layers(limit=1)
+
+        self.assertEqual(catalog.total, 2)
+        self.assertEqual(len(catalog.layers), 1)
+        self.assertIn("Показаны первые 1 из 2", catalog.warnings[0])
+
+    def test_fetch_layers_detail_failure_keeps_row(self):
+        server = self._start(self._routes())
+
+        catalog = GeoServerClient(server.url).fetch_layers()
+
+        self.assertEqual(len(catalog.layers), 2)
+        self.assertTrue(all(layer.error for layer in catalog.layers))
+        self.assertIn("HTTP 404", catalog.layers[0].error)
+        self.assertTrue(
+            any("сведения о 2 слоях" in warning for warning in catalog.warnings)
+        )
+
+    def test_fetch_layers_empty(self):
+        routes = self._routes()
+        routes["/geoserver/rest/layers.json"] = _json_route({"layers": ""})
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_layers()
+
+        self.assertEqual(catalog.total, 0)
+        self.assertEqual(catalog.layers, [])
+
+    def test_fetch_info(self):
+        server = self._start(self._routes())
+        client = GeoServerClient(server.url)
+
+        info = client.fetch_info()
+
+        self.assertEqual(info.server_url, server.url)
+        self.assertEqual(info.version_number, "2.25.0")
+        self.assertEqual(info.version["Java-Version"], "17.0.9")
+        self.assertEqual(
+            info.status, [("GeoServer", "OK"), ("GeoTools", "OK")]
+        )
+        self.assertEqual(info.workspaces, ["cite", "topp"])
+        self.assertEqual(info.layers, ["cite:roads", "topp:states"])
+        self.assertEqual(info.warnings, [])
+        self.assertIn("/geoserver/rest/about/version.json", server.requests)
+        self.assertIn("/geoserver/rest/layers.json", server.requests)
+
+    def test_status_list_format(self):
+        routes = self._routes()
+        routes["/geoserver/rest/about/status.json"] = _json_route(
+            {
+                "statuss": {
+                    "status": [
+                        {
+                            "name": "GeoServer Main",
+                            "href": "http://localhost/geoserver/rest/about/status/GeoServer+Main.json",
+                        },
+                        {
+                            "name": "GeoWebCache",
+                            "href": "http://localhost/geoserver/rest/about/status/GeoWebCache.json",
+                        },
+                    ]
+                }
+            }
+        )
+        server = self._start(routes)
+
+        info = GeoServerClient(server.url).fetch_info()
+
+        self.assertEqual(
+            info.status,
+            [("GeoServer Main", "—"), ("GeoWebCache", "—")],
+        )
+
+    def test_optional_endpoint_failure_is_a_warning(self):
+        routes = self._routes()
+        routes["/geoserver/rest/about/status.json"] = (
+            500,
+            "internal error",
+            "text/plain",
+        )
+        server = self._start(routes)
+
+        info = GeoServerClient(server.url).fetch_info()
+
+        self.assertEqual(info.version_number, "2.25.0")
+        self.assertEqual(info.workspaces, ["cite", "topp"])
+        self.assertEqual(len(info.warnings), 1)
+        self.assertIn("состояние", info.warnings[0])
+        self.assertIn("HTTP 500", info.warnings[0])
+
+    def test_empty_workspaces_and_layers(self):
+        routes = self._routes()
+        routes["/geoserver/rest/workspaces.json"] = _json_route(
+            {"workspaces": ""}
+        )
+        routes["/geoserver/rest/layers.json"] = _json_route({"layers": ""})
+        server = self._start(routes)
+
+        info = GeoServerClient(server.url).fetch_info()
+
+        self.assertEqual(info.workspaces, [])
+        self.assertEqual(info.layers, [])
+
+    def test_lowercase_version_keys_are_normalized(self):
+        routes = self._routes()
+        routes["/geoserver/rest/about/version.json"] = _json_route(
+            {
+                "about": {
+                    "resource": [
+                        {
+                            "@name": "GeoServer",
+                            "version": "2.26.0",
+                            "java-version": "21",
+                        }
+                    ]
+                }
+            }
+        )
+        server = self._start(routes)
+
+        info = GeoServerClient(server.url).fetch_info()
+
+        self.assertEqual(info.version_number, "2.26.0")
+        self.assertEqual(info.version["Java-Version"], "21")
+
+    def test_wrong_password_raises_auth_error(self):
+        server = self._start({}, login="admin", password="another")
+        client = GeoServerClient(server.url, "admin", "geoserver")
+
+        with self.assertRaises(GeoServerAuthError):
+            client.fetch_info()
+
+    def test_missing_rest_endpoint_raises_response_error(self):
+        server = self._start({})
+        client = GeoServerClient(server.url)
+
+        with self.assertRaises(GeoServerResponseError):
+            client.fetch_info()
+
+    def test_html_instead_of_json_raises_response_error(self):
+        server = self._start(
+            {
+                "/geoserver/rest/about/version.json": (
+                    200,
+                    "<html><body>login</body></html>",
+                    "text/html",
+                )
+            }
+        )
+        client = GeoServerClient(server.url)
+
+        with self.assertRaises(GeoServerResponseError):
+            client.fetch_info()
+
+    def test_connection_refused_raises_connection_error(self):
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+
+        client = GeoServerClient(
+            "http://127.0.0.1:{}/geoserver".format(port), timeout=1
+        )
+
+        with self.assertRaises(GeoServerConnectionError):
+            client.fetch_info()
+
+
+if __name__ == "__main__":
+    unittest.main()

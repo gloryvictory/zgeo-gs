@@ -1,0 +1,58 @@
+"""Проверка сборки ZIP-архива плагина."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS = ROOT / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import build_zip  # noqa: E402
+
+
+class BuildZipTest(unittest.TestCase):
+    def test_build_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = build_zip.build(
+                root=ROOT, output_dir=Path(directory)
+            )
+
+            self.assertTrue(archive.is_file())
+            with zipfile.ZipFile(archive) as package:
+                names = package.namelist()
+
+        self.assertIn("zgeo_gs/__init__.py", names)
+        self.assertIn("zgeo_gs/metadata.txt", names)
+        self.assertIn("zgeo_gs/icon.svg", names)
+        self.assertIn("zgeo_gs/panel.py", names)
+        self.assertIn("zgeo_gs/geoserver_client.py", names)
+        self.assertIn("zgeo_gs/status_indicator.py", names)
+        self.assertIn("zgeo_gs/README.md", names)
+        self.assertIn("zgeo_gs/LICENSE", names)
+
+        self.assertFalse(
+            any("__pycache__" in name for name in names),
+            names,
+        )
+        self.assertFalse(
+            any(name.startswith("zgeo_gs/tests/") for name in names),
+            names,
+        )
+        self.assertFalse(
+            any(name.startswith("zgeo_gs/scripts/") for name in names),
+            names,
+        )
+        self.assertFalse(
+            any(name.startswith("zgeo_gs/dist/") for name in names),
+            names,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

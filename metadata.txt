@@ -1,0 +1,22 @@
+[general]
+name=ZGeo-GS
+qgisMinimumVersion=3.16
+qgisMaximumVersion=4.99
+description=Подключение к GeoServer по REST API: параметры соединения, индикатор состояния в статусной строке QGIS, информация о сервере и таблица слоёв с параметрами хранилищ, поиском и экспортом в Excel и HTML.
+about=ZGeo-GS подключается к GeoServer по REST API с Basic-аутентификацией. На вкладке «Соединение» задаются имя сервера, логин и пароль; кнопка «Соединить/Разъединить» управляет сеансом. Слева в статусной строке QGIS горит зелёная точка при подключении и красная — без соединения. На вкладке «Информация» отображаются данные REST-запросов: версия GeoServer, состояние компонентов, рабочие области и слои. На вкладке «Слои» показана таблица со слоями: имя, тип, SRS и нативная SRS, заголовок, нативное имя, стили, хранилище и параметры подключения к БД (хост, порт, база данных, схема, пользователь, тип БД). Есть быстрый поиск по таблице и экспорт в Excel (.xlsx) или HTML.
+version=0.3.0
+author=Zamaraev Vyacheslav
+email=zamaraevvv@yandex.ru
+repository=https://github.com/gloryvictory/zgeo-gs
+homepage=https://github.com/gloryvictory/zgeo-gs
+license=MIT
+tracker=https://github.com/gloryvictory/zgeo-gs/issues
+icon=icon.svg
+experimental=False
+deprecated=False
+hasProcessingProvider=no
+tags=geoserver,rest,ogc,catalog,web,layers,export
+category=Plugins
+changelog=0.3.0 — в таблицу слоёв добавлены краткое имя, нативная SRS, нативное имя, параметры подключения хранилища (тип БД, хост, порт, база данных, схема, пользователь БД).
+    0.2.0 — вкладка «Слои» с таблицей сведений о слоях, быстрый поиск по таблице и экспорт в Excel и HTML.
+    0.1.0 — первая версия: подключение к GeoServer по REST, индикатор состояния в статусной строке и вкладка «Информация».

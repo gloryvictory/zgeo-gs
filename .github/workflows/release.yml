@@ -30,7 +30,7 @@ jobs:
           import os
 
           config = configparser.ConfigParser()
-          config.read("zgeo-gs/metadata.txt", encoding="utf-8")
+          config.read("metadata.txt", encoding="utf-8")
           version = config.get("general", "version").strip()
           tag = os.environ["GITHUB_REF_NAME"]
           expected = "v" + version
@@ -44,15 +44,15 @@ jobs:
           PY
 
       - name: Run unit tests
-        run: python -m unittest discover -s zgeo-gs/tests -v
+        run: python -m unittest discover -s tests -v
 
       - name: Build plugin archive
-        run: python zgeo-gs/scripts/build_zip.py
+        run: python scripts/build_zip.py
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" zgeo-gs/dist/zgeo-gs-*.zip \
+          gh release create "$GITHUB_REF_NAME" dist/zgeo-gs-*.zip \
             --title "ZGeo-GS ${GITHUB_REF_NAME#v}" \
             --generate-notes

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from html import escape
-from typing import Optional
+from typing import List, Optional
 
 from qgis.core import QgsApplication, QgsMessageLog, QgsTask
 
@@ -49,6 +49,7 @@ from .layer_add import (
     LayerAddError,
     add_layer_to_project,
 )
+from .fonts_tab import FontsTab
 from .layers_tab import LayersTab
 
 CONNECTED_COLOR = "#2e9e44"
@@ -102,8 +103,29 @@ class LayersTask(QgsTask):
         return True
 
 
+class FontsTask(QgsTask):
+    """Фоновая загрузка списка шрифтов GeoServer."""
+
+    def __init__(self, client: GeoServerClient) -> None:
+        super().__init__("ZGeo-GS: загрузка шрифтов")
+        self.client = client
+        self.fonts: Optional[List[str]] = None
+        self.error = ""
+
+    def run(self) -> bool:
+        try:
+            self.fonts = self.client.fetch_fonts()
+        except GeoServerError as error:
+            self.error = str(error)
+            return False
+        except Exception as error:  # noqa: BLE001 - задача не должна падать
+            self.error = "Непредвиденная ошибка: {}".format(error)
+            return False
+        return True
+
+
 class ZGeoGsPanel(QDockWidget):
-    """Док-панель с закладками «Соединение», «Информация» и «Слои»."""
+    """Док-панель с закладками «Соединение», «Информация», «Слои» и «Шрифты»."""
 
     connection_changed = pyqtSignal(bool, str)
 
@@ -115,11 +137,13 @@ class ZGeoGsPanel(QDockWidget):
         self._info: Optional[GeoServerInfo] = None
         self._task: Optional[InfoTask] = None
         self._layers_task: Optional[LayersTask] = None
+        self._fonts_task: Optional[FontsTask] = None
         self._pending_client: Optional[GeoServerClient] = None
         self._pending_mode = ""
         self._busy = False
         self._connected = False
         self._layers_loaded = False
+        self._fonts_loaded = False
 
         self.setObjectName("ZGeoGsPanel")
         self.setAllowedAreas(
@@ -149,6 +173,11 @@ class ZGeoGsPanel(QDockWidget):
             self._on_add_layer_requested
         )
         self._tabs.addTab(self.layers_tab, "Слои")
+        self.fonts_tab = FontsTab(self)
+        self.fonts_tab.refresh_requested.connect(
+            self._on_fonts_refresh_clicked
+        )
+        self._tabs.addTab(self.fonts_tab, "Шрифты")
         self._tabs.currentChanged.connect(self._on_tab_changed)
         self.setWidget(self._tabs)
 
@@ -325,6 +354,9 @@ class ZGeoGsPanel(QDockWidget):
         self._stop_layers_task()
         self._layers_loaded = False
         self.layers_tab.clear()
+        self._stop_fonts_task()
+        self._fonts_loaded = False
+        self.fonts_tab.clear()
         self._update_connection_ui()
         self._set_connection_message("Не подключено", ERROR_COLOR)
         self._set_info_message("")
@@ -401,6 +433,7 @@ class ZGeoGsPanel(QDockWidget):
             )
             self._tabs.setCurrentIndex(1)
             self._start_layers_load()
+            self._start_fonts_load()
             return
 
         self._info = task.info
@@ -454,6 +487,13 @@ class ZGeoGsPanel(QDockWidget):
             and self._layers_task is None
         ):
             self._start_layers_load()
+        if (
+            index == 3
+            and self._connected
+            and not self._fonts_loaded
+            and self._fonts_task is None
+        ):
+            self._start_fonts_load()
 
     def _on_layers_refresh_clicked(self) -> None:
         if not self._connected or self._client is None:
@@ -578,6 +618,98 @@ class ZGeoGsPanel(QDockWidget):
         task = self._layers_task
         self._layers_task = None
         self.layers_tab.set_loading(False)
+        if task is None:
+            return
+        for signal in (task.taskCompleted, task.taskTerminated):
+            try:
+                signal.disconnect()
+            except (TypeError, RuntimeError):
+                pass
+        try:
+            task.cancel()
+        except (RuntimeError, AttributeError):
+            pass
+
+    # -------------------------------------------------------------- fonts
+
+    def _on_fonts_refresh_clicked(self) -> None:
+        if not self._connected or self._client is None:
+            return
+        if self._fonts_task is not None:
+            return
+        self._start_fonts_load()
+
+    def _start_fonts_load(self) -> None:
+        client = self._client
+        if client is None or not self._connected or self._fonts_task is not None:
+            return
+
+        task = FontsTask(client)
+        task.taskCompleted.connect(
+            lambda: self._on_fonts_completed(task, client)
+        )
+        task.taskTerminated.connect(
+            lambda: self._on_fonts_terminated(task)
+        )
+        self._fonts_task = task
+        self.fonts_tab.set_loading(True)
+
+        manager = QgsApplication.taskManager()
+        if manager is None:
+            self._finish_fonts_task()
+            self.fonts_tab.set_message(
+                "Менеджер задач QGIS недоступен.", ERROR_COLOR
+            )
+            return
+        try:
+            manager.addTask(task)
+        except (RuntimeError, TypeError) as error:
+            self._finish_fonts_task()
+            self.fonts_tab.set_message(
+                "Не удалось запустить запрос шрифтов: {}".format(error),
+                ERROR_COLOR,
+            )
+
+    def _on_fonts_completed(
+        self, task: FontsTask, client: GeoServerClient
+    ) -> None:
+        if self._fonts_task is not task:
+            return
+        self._finish_fonts_task()
+
+        if not self._connected or self._client is not client:
+            return
+
+        fonts = task.fonts
+        if fonts is None:
+            self.fonts_tab.set_message(
+                "Сервер не вернул список шрифтов.", ERROR_COLOR
+            )
+            return
+
+        self.fonts_tab.set_fonts(fonts)
+        self._fonts_loaded = True
+        if not fonts:
+            self.fonts_tab.set_message("Шрифты не найдены.", WARNING_COLOR)
+
+    def _on_fonts_terminated(self, task: FontsTask) -> None:
+        if self._fonts_task is not task:
+            return
+        self._finish_fonts_task()
+
+        message = task.error or "Запрос списка шрифтов прерван."
+        self._log_warning(message)
+        if self._connected:
+            self.fonts_tab.set_message(message, ERROR_COLOR)
+
+    def _finish_fonts_task(self) -> None:
+        self._fonts_task = None
+        self.fonts_tab.set_loading(False)
+
+    def _stop_fonts_task(self) -> None:
+        task = self._fonts_task
+        self._fonts_task = None
+        self.fonts_tab.set_loading(False)
         if task is None:
             return
         for signal in (task.taskCompleted, task.taskTerminated):
@@ -830,6 +962,7 @@ class ZGeoGsPanel(QDockWidget):
         """Остановить фоновые запросы и освободить ресурсы."""
 
         self._stop_layers_task()
+        self._stop_fonts_task()
         self._connected = False
 
         task = self._task

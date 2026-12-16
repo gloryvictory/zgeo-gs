@@ -32,6 +32,7 @@ class BuildZipTest(unittest.TestCase):
         self.assertIn("zgeo_gs/icon.svg", names)
         self.assertIn("zgeo_gs/panel.py", names)
         self.assertIn("zgeo_gs/layers_tab.py", names)
+        self.assertIn("zgeo_gs/fonts_tab.py", names)
         self.assertIn("zgeo_gs/layer_export.py", names)
         self.assertIn("zgeo_gs/layer_add.py", names)
         self.assertIn("zgeo_gs/wmts.py", names)

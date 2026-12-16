@@ -14,6 +14,7 @@ REQUIRED_FILES = (
     "plugin.py",
     "panel.py",
     "layers_tab.py",
+    "fonts_tab.py",
     "layer_export.py",
     "layer_add.py",
     "wmts.py",

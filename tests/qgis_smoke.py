@@ -35,8 +35,12 @@ from qgis.PyQt.QtWidgets import QMainWindow, QStatusBar  # noqa: E402
 app = QgsApplication([], False)
 app.initQgis()
 
-from zgeo_gs.panel import ZGeoGsPanel  # noqa: E402
-from zgeo_gs.geoserver_client import GeoServerClient, LayerInfo  # noqa: E402
+from zgeo_gs.panel import FontsTask, ZGeoGsPanel  # noqa: E402
+from zgeo_gs.geoserver_client import (  # noqa: E402
+    GeoServerClient,
+    GeoServerError,
+    LayerInfo,
+)
 from zgeo_gs.layer_add import (  # noqa: E402
     LayerAddError,
     build_wfs_uri,
@@ -82,10 +86,11 @@ settings.setValue("zgeogs/server", "http://localhost:8080/geoserver")
 settings.setValue("zgeogs/login", "admin")
 
 panel = ZGeoGsPanel(FakeIface(window), window)
-assert panel._tabs.count() == 3
+assert panel._tabs.count() == 4
 assert panel._tabs.tabText(0) == "Соединение"
 assert panel._tabs.tabText(1) == "Информация"
 assert panel._tabs.tabText(2) == "Слои"
+assert panel._tabs.tabText(3) == "Шрифты"
 assert panel.server_edit.text() == "http://localhost:8080/geoserver"
 assert panel.login_edit.text() == "admin"
 assert panel.password_edit.text() == "geoserver"
@@ -179,6 +184,72 @@ assert not any(
     layers_tab.table.isRowHidden(row)
     for row in range(layers_tab.table.rowCount())
 )
+
+# Вкладка «Шрифты»
+fonts_tab = panel.fonts_tab
+assert fonts_tab.refresh_button.text() == "Обновить"
+assert fonts_tab.search_edit.placeholderText() == "Быстрый поиск по шрифтам…"
+assert fonts_tab.table.columnCount() == 1
+assert fonts_tab.table.horizontalHeaderItem(0).text() == "Шрифт"
+assert fonts_tab.table.rowCount() == 0
+assert fonts_tab.status_label.text() == "Шрифты не загружены."
+
+fonts_tab.set_loading(True)
+assert not fonts_tab.refresh_button.isEnabled()
+assert fonts_tab.status_label.text() == "Загрузка шрифтов…"
+fonts_tab.set_loading(False)
+assert fonts_tab.refresh_button.isEnabled()
+
+fonts_tab.set_fonts(["Times New Roman", "Arial", "Arial Bold"])
+assert fonts_tab.table.rowCount() == 3
+assert "Шрифтов: 3" in fonts_tab.status_label.text()
+fonts_tab.search_edit.setText("arial")
+visible = [
+    row
+    for row in range(fonts_tab.table.rowCount())
+    if not fonts_tab.table.isRowHidden(row)
+]
+assert len(visible) == 2, visible
+assert "показано: 2" in fonts_tab.status_label.text(), (
+    fonts_tab.status_label.text()
+)
+fonts_tab.search_edit.clear()
+assert not any(
+    fonts_tab.table.isRowHidden(row)
+    for row in range(fonts_tab.table.rowCount())
+)
+
+refresh_events = []
+fonts_tab.refresh_requested.connect(lambda: refresh_events.append(True))
+fonts_tab.refresh_button.click()
+assert refresh_events == [True], refresh_events
+
+fonts_tab.set_message("Шрифты не найдены.", "#b8860b")
+assert "Шрифты не найдены." in fonts_tab.status_label.text()
+fonts_tab.clear()
+assert fonts_tab.table.rowCount() == 0
+assert fonts_tab.status_label.text() == "Шрифты не загружены."
+
+
+class FakeFontsClient:
+    def __init__(self, fonts=None, error=None):
+        self._fonts = fonts or []
+        self._error = error
+
+    def fetch_fonts(self):
+        if self._error is not None:
+            raise self._error
+        return list(self._fonts)
+
+
+fonts_task = FontsTask(FakeFontsClient(["Arial", "Arial Bold"]))
+assert fonts_task.run() is True
+assert fonts_task.fonts == ["Arial", "Arial Bold"]
+fonts_error_task = FontsTask(
+    FakeFontsClient(error=GeoServerError("нет доступа к шрифтам"))
+)
+assert fonts_error_task.run() is False
+assert "нет доступа" in fonts_error_task.error
 
 # Контекстное меню «Добавить» → «Как WMS» / «Как WFS» / «Как WMTS»
 menu_tab = LayersTab(window)

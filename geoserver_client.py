@@ -286,7 +286,7 @@ class GeoServerClient:
                 "Сервер вернул пустой ответ на запрос /rest/{}.".format(path)
             )
         try:
-            payload = json.loads(raw.decode("utf-8-sig"))
+            payload = json.loads(_decode_json(raw))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise GeoServerResponseError(
                 "Сервер вернул не JSON на запрос /rest/{}.".format(path)
@@ -368,10 +368,20 @@ class GeoServerClient:
 
         try:
             raw = self._get_url(self.gwc_endpoint("layers"), "GWC-ресурс")
-            payload = json.loads(raw.decode("utf-8-sig"))
+            payload = json.loads(_decode_json(raw))
         except (GeoServerError, UnicodeDecodeError, json.JSONDecodeError):
             return set()
         return _parse_gwc_layers(payload)
+
+    def fetch_fonts(self) -> List[str]:
+        """Получить список шрифтов, доступных в GeoServer.
+
+        Запрашивается ``/rest/fonts.json``. Возвращаются уникальные имена
+        шрифтов в алфавитном порядке без учёта регистра.
+        """
+
+        payload = self._get_json("fonts.json")
+        return _parse_fonts(payload)
 
     def fetch_layers(self, limit: int = MAX_LAYER_DETAILS) -> LayerCatalog:
         """Загрузить слои и подробности о каждом.
@@ -500,6 +510,23 @@ def _as_list(value: Any) -> List[Any]:
     return []
 
 
+def _decode_json(raw: bytes) -> str:
+    """Декодировать JSON GeoServer.
+
+    Обычно ответ приходит в UTF-8, но GeoServer на Windows может отдавать
+    JSON в системной кодировке (например, cp1251), не указывая charset в
+    заголовке Content-Type. Поэтому при ошибке UTF-8 пробуем однобайтовые
+    кодировки.
+    """
+
+    for encoding in ("utf-8-sig", "cp1251", "cp1252", "latin-1"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 def _as_text(value: Any) -> str:
     if value is None:
         return ""
@@ -611,6 +638,42 @@ def _layer_type_label(value: Any) -> str:
     if not text:
         return ""
     return _TYPE_LABELS.get(text.upper(), text)
+
+
+def _parse_fonts(payload: Dict[str, Any]) -> List[str]:
+    """Разобрать список шрифтов из ответа GeoServer ``/rest/fonts.json``."""
+
+    if not isinstance(payload, dict):
+        raise GeoServerResponseError(
+            "Неожиданный формат JSON в ответе /rest/fonts.json."
+        )
+    raw_fonts = payload.get("fonts")
+    if isinstance(raw_fonts, dict):
+        if "entry" in raw_fonts:
+            raw_fonts = raw_fonts["entry"]
+        elif "font" in raw_fonts:
+            raw_fonts = raw_fonts["font"]
+        else:
+            raise GeoServerResponseError(
+                "Неожиданный формат JSON в ответе /rest/fonts.json."
+            )
+    if not isinstance(raw_fonts, list):
+        raise GeoServerResponseError(
+            "Неожиданный формат JSON в ответе /rest/fonts.json."
+        )
+
+    names: List[str] = []
+    for item in raw_fonts:
+        if isinstance(item, dict):
+            name = _as_text(
+                item.get("name") or item.get("entry") or item.get("$")
+            )
+        else:
+            name = _as_text(item)
+        name = name.strip()
+        if name:
+            names.append(name)
+    return sorted(set(names), key=str.casefold)
 
 
 def _parse_gwc_layers(payload: Any) -> Set[str]:

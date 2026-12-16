@@ -10,7 +10,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional, Tuple, Union
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -24,7 +24,7 @@ from geoserver_client import (  # noqa: E402
     normalize_server_url,
 )
 
-Route = Tuple[int, str, str]
+Route = Tuple[int, Union[str, bytes], str]
 
 
 def _auth(login: str, password: str) -> str:
@@ -34,7 +34,7 @@ def _auth(login: str, password: str) -> str:
     return "Basic " + token
 
 
-def _json_route(payload: dict) -> Route:
+def _json_route(payload: object) -> Route:
     return (200, json.dumps(payload, ensure_ascii=False), "application/json")
 
 
@@ -211,7 +211,7 @@ class FakeGeoServer:
                     return
 
                 status, body, content_type = route
-                payload = body.encode("utf-8")
+                payload = body if isinstance(body, bytes) else body.encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(payload)))
@@ -597,6 +597,79 @@ class GeoServerClientTest(unittest.TestCase):
 
         self.assertEqual(info.version_number, "2.26.0")
         self.assertEqual(info.version["Java-Version"], "21")
+
+    def test_fetch_fonts(self):
+        routes = self._routes()
+        routes["/geoserver/rest/fonts.json"] = _json_route(
+            {
+                "fonts": [
+                    "Times New Roman",
+                    "Arial",
+                    "Arial",
+                    " Arial Bold ",
+                    {"name": "Calibri"},
+                    "",
+                ]
+            }
+        )
+        server = self._start(routes)
+        client = GeoServerClient(server.url)
+
+        self.assertEqual(
+            client.fetch_fonts(),
+            ["Arial", "Arial Bold", "Calibri", "Times New Roman"],
+        )
+        self.assertIn("/geoserver/rest/fonts.json", server.requests)
+
+    def test_fetch_fonts_accepts_entry_object(self):
+        routes = self._routes()
+        routes["/geoserver/rest/fonts.json"] = _json_route(
+            {"fonts": {"entry": ["DejaVu Sans", "DejaVu Serif"]}}
+        )
+        server = self._start(routes)
+        client = GeoServerClient(server.url)
+
+        self.assertEqual(
+            client.fetch_fonts(), ["DejaVu Sans", "DejaVu Serif"]
+        )
+
+    def test_fetch_fonts_empty_list(self):
+        routes = self._routes()
+        routes["/geoserver/rest/fonts.json"] = _json_route({"fonts": []})
+        server = self._start(routes)
+
+        self.assertEqual(GeoServerClient(server.url).fetch_fonts(), [])
+
+    def test_fetch_fonts_invalid_response_raises(self):
+        for payload in ({}, {"fonts": "Arial"}, {"fonts": {"bad": []}}):
+            with self.subTest(payload=payload):
+                routes = self._routes()
+                routes["/geoserver/rest/fonts.json"] = _json_route(payload)
+                server = self._start(routes)
+
+                with self.assertRaises(GeoServerResponseError):
+                    GeoServerClient(server.url).fetch_fonts()
+
+    def test_cp1251_fonts_json_is_decoded(self):
+        routes = self._routes()
+        raw = '{"fonts":["Arial Полужирный","Arial"]}'.encode("cp1251")
+        routes["/geoserver/rest/fonts.json"] = (
+            200,
+            raw,
+            "application/json",
+        )
+        server = self._start(routes)
+
+        self.assertEqual(
+            GeoServerClient(server.url).fetch_fonts(),
+            ["Arial", "Arial Полужирный"],
+        )
+
+    def test_fetch_fonts_missing_endpoint_raises(self):
+        server = self._start({})
+
+        with self.assertRaises(GeoServerResponseError):
+            GeoServerClient(server.url).fetch_fonts()
 
     def test_wrong_password_raises_auth_error(self):
         server = self._start({}, login="admin", password="another")

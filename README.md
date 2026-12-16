@@ -22,7 +22,10 @@
   - таблица со слоями: полное имя, краткое имя, рабочая область, тип,
     объявленная SRS, нативная SRS, заголовок, нативное имя, стиль по
     умолчанию, все стили, хранилище, тип БД, хост, порт, база данных, схема,
-    пользователь БД и дата изменения;
+    пользователь БД, дата изменения и колонка GWC;
+  - колонка **GWC**: `Да`, если слой есть в кэше GeoWebCache
+    (`/gwc/rest/layers`), и `Нет` в любом другом случае (в том числе если
+    GeoWebCache недоступен);
   - параметры подключения заполняются для хранилищ с `connectionParameters`
     (например, PostGIS: `postgis`, хост, порт, база, схема, пользователь);
     пароль из ответа GeoServer не сохраняется и не показывается;
@@ -46,7 +49,9 @@
 - QGIS 3.16 или новее (включая QGIS 4 / Qt 6).
 - GeoServer 2.x или 3.x с включённым REST API.
 - Для добавления слоёв как WMTS нужен включённый GeoWebCache WMTS
-  (`/gwc/service/wmts`).
+  (`/gwc/service/wmts`). Для колонки GWC используется GeoWebCache REST API
+  (`/gwc/rest/layers`); если GeoWebCache недоступен, в колонке будет `Нет`,
+  а таблица слоёв продолжит загружаться.
 - Доступ к REST API по HTTP или HTTPS.
 - Пользователь GeoServer с правами на чтение REST-ресурсов. Для стандартной
   установки подходит `admin` / `geoserver`.
@@ -125,6 +130,7 @@ powershell -ExecutionPolicy Bypass -File .\zgeo-gs\scripts\build_zip.ps1
 | `/rest/workspaces/...` (ресурс слоя) | SRS, нативная SRS, заголовок, нативное имя |
 | `/rest/workspaces/{ws}/datastores/{store}.json` | параметры подключения БД (datastore) |
 | `/rest/workspaces/{ws}/coveragestores/{store}.json` | параметры хранилища (coveragestore) |
+| `/gwc/rest/layers` | список слоёв в кэше GeoWebCache для колонки GWC |
 | `/gwc/service/wmts?SERVICE=WMTS&REQUEST=GetCapabilities&VERSION=1.0.0` | параметры слоя для добавления как WMTS |
 
 При добавлении слоя в QGIS используются OWS-сервисы GeoServer: `/wms`,
@@ -216,6 +222,24 @@ $env:QT_QPA_PLATFORM = "offscreen"
 ```powershell
 python .\zgeo-gs\scripts\build_zip.py
 ```
+
+### Релиз через GitHub Actions
+
+Релизы публикуются автоматически workflow `.github/workflows/release.yml`
+при отправке тега вида `v<версия>`:
+
+1. Обновите `version` и `changelog` в `metadata.txt`.
+2. Закоммитьте изменения и отправьте их в `main`.
+3. Создайте и отправьте тег:
+
+   ```powershell
+   git tag -a v0.5.0 -m "ZGeo-GS 0.5.0"
+   git push origin v0.5.0
+   ```
+
+Workflow проверит, что тег совпадает с версией в `metadata.txt`, запустит
+юнит-тесты, соберёт `zgeo-gs-<версия>.zip` и создаст GitHub Release с этим
+архивом в ассетах.
 
 ## Лицензия
 

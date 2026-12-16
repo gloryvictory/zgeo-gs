@@ -99,7 +99,7 @@ assert [action.text() for action in layers_tab.export_button.menu().actions()] =
     "Excel",
     "HTML",
 ]
-assert layers_tab.table.columnCount() == 18
+assert layers_tab.table.columnCount() == 19
 assert layers_tab.table.rowCount() == 0
 headers = [
     layers_tab.table.horizontalHeaderItem(column).text()
@@ -116,8 +116,10 @@ for expected in (
     "База данных",
     "Схема",
     "Пользователь БД",
+    "GWC",
 ):
     assert expected in headers, (expected, headers)
+gwc_column = headers.index("GWC")
 
 layers_tab.set_layers(
     [
@@ -136,6 +138,7 @@ layers_tab.set_layers(
             database="gdx2",
             schema="gdx2",
             db_user="gdx2",
+            in_gwc=True,
         ),
         LayerInfo(
             name="topp:states",
@@ -147,6 +150,13 @@ layers_tab.set_layers(
     ]
 )
 assert layers_tab.table.rowCount() == 2
+gwc_values = {
+    layers_tab.table.item(row, 0).text(): layers_tab.table.item(
+        row, gwc_column
+    ).text()
+    for row in range(layers_tab.table.rowCount())
+}
+assert gwc_values == {"gdx2:field": "Да", "topp:states": "Нет"}, gwc_values
 layers_tab.search_edit.setText("db.example.org")
 visible = [
     row

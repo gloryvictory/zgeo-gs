@@ -55,6 +55,7 @@ class LayersTab(QWidget):
         ("Схема", 100),
         ("Пользователь БД", 110),
         ("Изменён", 150),
+        ("GWC", 60),
     )
 
     def __init__(self, parent=None) -> None:
@@ -206,6 +207,7 @@ class LayersTab(QWidget):
                 layer.schema,
                 layer.db_user,
                 layer.modified,
+                layer.gwc_text,
             )
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
@@ -215,6 +217,12 @@ class LayersTab(QWidget):
                     if layer.error:
                         item.setToolTip(layer.error)
                         item.setForeground(QColor(ERROR_COLOR))
+                elif column == len(values) - 1:
+                    item.setToolTip(
+                        "Слой есть в кэше GeoWebCache (GWC)"
+                        if layer.in_gwc
+                        else "Слоя нет в кэше GeoWebCache (GWC)"
+                    )
                 self.table.setItem(row, column, item)
         self.table.setSortingEnabled(True)
 

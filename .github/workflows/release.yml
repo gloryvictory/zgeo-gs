@@ -1,0 +1,58 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check tag matches metadata version
+        run: |
+          python - <<'PY'
+          import configparser
+          import os
+
+          config = configparser.ConfigParser()
+          config.read("zgeo-gs/metadata.txt", encoding="utf-8")
+          version = config.get("general", "version").strip()
+          tag = os.environ["GITHUB_REF_NAME"]
+          expected = "v" + version
+          if tag != expected:
+              raise SystemExit(
+                  "Tag {} does not match metadata version {}".format(
+                      tag, expected
+                  )
+              )
+          print("Tag {} matches metadata version {}".format(tag, version))
+          PY
+
+      - name: Run unit tests
+        run: python -m unittest discover -s zgeo-gs/tests -v
+
+      - name: Build plugin archive
+        run: python zgeo-gs/scripts/build_zip.py
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" zgeo-gs/dist/zgeo-gs-*.zip \
+            --title "ZGeo-GS ${GITHUB_REF_NAME#v}" \
+            --generate-notes

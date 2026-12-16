@@ -14,7 +14,7 @@ import socket
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
@@ -99,6 +99,7 @@ class LayerInfo:
     db_user: str = ""
     modified: str = ""
     error: str = ""
+    in_gwc: bool = False
 
     @property
     def styles_text(self) -> str:
@@ -111,6 +112,12 @@ class LayerInfo:
         """Является ли слой векторным (по типу GeoServer)."""
 
         return self.type == "Векторный"
+
+    @property
+    def gwc_text(self) -> str:
+        """Наличие слоя в кэше GeoWebCache: «Да» или «Нет»."""
+
+        return "Да" if self.in_gwc else "Нет"
 
 
 @dataclass
@@ -188,6 +195,13 @@ class GeoServerClient:
 
         return "{}/{}".format(self.rest_url, path.lstrip("/"))
 
+    def gwc_endpoint(self, path: str) -> str:
+        """Полный адрес REST-ресурса GeoWebCache (GWC)."""
+
+        return "{}/gwc/rest/{}".format(
+            self.server_url, path.lstrip("/")
+        )
+
     def _headers(self) -> Dict[str, str]:
         headers = {
             "Accept": "application/json",
@@ -215,8 +229,13 @@ class GeoServerClient:
         return text
 
     def _get(self, path: str) -> bytes:
+        return self._get_url(self.endpoint(path), "REST-ресурс")
+
+    def _get_url(
+        self, url: str, resource_label: str = "REST-ресурс"
+    ) -> bytes:
         request = Request(
-            self.endpoint(path),
+            url,
             headers=self._headers(),
             method="GET",
         )
@@ -235,8 +254,10 @@ class GeoServerClient:
                 ) from error
             if error.code == 404:
                 raise GeoServerResponseError(
-                    "REST-ресурс не найден (HTTP 404). "
-                    "Проверьте адрес и контекст GeoServer."
+                    "{} не найден (HTTP 404). "
+                    "Проверьте адрес и контекст GeoServer.".format(
+                        resource_label
+                    )
                 ) from error
             message = "Сервер вернул ошибку HTTP {}.".format(error.code)
             if detail:
@@ -337,6 +358,21 @@ class GeoServerClient:
 
         return info
 
+    def fetch_gwc_layers(self) -> Set[str]:
+        """Имена слоёв, зарегистрированных в кэше GeoWebCache (GWC).
+
+        Запрашивается ``/gwc/rest/layers``. При любой ошибке (GeoWebCache не
+        установлен, нет прав, некорректный ответ) возвращается пустое
+        множество — в колонке GWC для всех слоёв будет «Нет».
+        """
+
+        try:
+            raw = self._get_url(self.gwc_endpoint("layers"), "GWC-ресурс")
+            payload = json.loads(raw.decode("utf-8-sig"))
+        except (GeoServerError, UnicodeDecodeError, json.JSONDecodeError):
+            return set()
+        return _parse_gwc_layers(payload)
+
     def fetch_layers(self, limit: int = MAX_LAYER_DETAILS) -> LayerCatalog:
         """Загрузить слои и подробности о каждом.
 
@@ -353,6 +389,7 @@ class GeoServerClient:
         if not names:
             return catalog
 
+        gwc_layers = self.fetch_gwc_layers()
         selected = names[:limit] if limit > 0 else names
         if len(selected) < len(names):
             catalog.warnings.append(
@@ -377,6 +414,7 @@ class GeoServerClient:
         catalog.layers = []
         for info, store_path in results:
             _apply_store_details(info, stores.get(store_path) or {})
+            info.in_gwc = info.name in gwc_layers
             catalog.layers.append(info)
 
         failed = sum(1 for layer in catalog.layers if layer.error)
@@ -573,6 +611,28 @@ def _layer_type_label(value: Any) -> str:
     if not text:
         return ""
     return _TYPE_LABELS.get(text.upper(), text)
+
+
+def _parse_gwc_layers(payload: Any) -> Set[str]:
+    """Разобрать ответ GeoWebCache ``/gwc/rest/layers`` в имена слоёв."""
+
+    if isinstance(payload, dict):
+        payload = payload.get("layers") or []
+    if not isinstance(payload, list):
+        return set()
+    names: Set[str] = set()
+    for item in payload:
+        if isinstance(item, dict):
+            name = _as_text(
+                item.get("name")
+                or item.get("layer")
+                or item.get("identifier")
+            ).strip()
+        else:
+            name = _as_text(item).strip()
+        if name:
+            names.add(name)
+    return names
 
 
 def _style_names(styles: Any) -> List[str]:

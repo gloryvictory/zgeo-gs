@@ -294,6 +294,7 @@ class GeoServerClientTest(unittest.TestCase):
             "/geoserver/rest/about/status.json": _json_route(STATUS),
             "/geoserver/rest/workspaces.json": _json_route(WORKSPACES),
             "/geoserver/rest/layers.json": _json_route(LAYERS),
+            "/geoserver/gwc/rest/layers": _json_route(["cite:roads"]),
         }
 
     def _layer_routes(self) -> Dict[str, Route]:
@@ -333,6 +334,9 @@ class GeoServerClientTest(unittest.TestCase):
         self.assertEqual(roads.db_user, "gis_reader")
         self.assertEqual(roads.modified, "2024-02-02 10:00:00.000 UTC")
         self.assertEqual(roads.error, "")
+        self.assertTrue(roads.in_gwc)
+        self.assertEqual(roads.gwc_text, "Да")
+        self.assertIn("/geoserver/gwc/rest/layers", server.requests)
 
         self.assertEqual(states.resource_name, "states")
         self.assertEqual(states.type, "Растровый")
@@ -345,7 +349,65 @@ class GeoServerClientTest(unittest.TestCase):
         self.assertEqual(states.db_type, "")
         self.assertEqual(states.host, "")
         self.assertEqual(states.database, "")
+        self.assertFalse(states.in_gwc)
+        self.assertEqual(states.gwc_text, "Нет")
         self.assertEqual(catalog.warnings, [])
+
+    def test_gwc_failure_marks_layers_as_not_in_gwc(self):
+        routes = self._layer_routes()
+        routes.pop("/geoserver/gwc/rest/layers")
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_layers()
+
+        self.assertEqual(len(catalog.layers), 2)
+        self.assertEqual(
+            [layer.in_gwc for layer in catalog.layers], [False, False]
+        )
+        self.assertEqual(
+            [layer.gwc_text for layer in catalog.layers], ["Нет", "Нет"]
+        )
+        self.assertEqual(catalog.warnings, [])
+
+    def test_gwc_invalid_response_marks_layers_as_not_in_gwc(self):
+        routes = self._layer_routes()
+        routes["/geoserver/gwc/rest/layers"] = (
+            200,
+            "<html><body>login</body></html>",
+            "text/html",
+        )
+        server = self._start(routes)
+        client = GeoServerClient(server.url)
+
+        self.assertEqual(client.fetch_gwc_layers(), set())
+        catalog = client.fetch_layers()
+
+        self.assertTrue(all(not layer.in_gwc for layer in catalog.layers))
+        self.assertTrue(all(layer.gwc_text == "Нет" for layer in catalog.layers))
+        self.assertEqual(catalog.warnings, [])
+
+    def test_gwc_layers_parser_accepts_object_and_deduplicates(self):
+        routes = self._layer_routes()
+        routes["/geoserver/gwc/rest/layers"] = _json_route(
+            {
+                "layers": [
+                    "cite:roads",
+                    {"name": " cite:roads "},
+                    "topp:other",
+                    "",
+                ]
+            }
+        )
+        server = self._start(routes)
+        client = GeoServerClient(server.url)
+
+        self.assertEqual(
+            client.fetch_gwc_layers(), {"cite:roads", "topp:other"}
+        )
+        catalog = client.fetch_layers()
+        roads, states = catalog.layers
+        self.assertTrue(roads.in_gwc)
+        self.assertFalse(states.in_gwc)
 
     def test_store_parameters_are_requested_once(self):
         routes = self._layer_routes()

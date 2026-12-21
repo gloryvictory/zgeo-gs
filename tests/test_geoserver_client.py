@@ -61,6 +61,79 @@ STATUS = {
     }
 }
 WORKSPACES = {"workspaces": {"workspace": [{"name": "topp"}, {"name": "cite"}]}}
+WORKSPACES_WITH_HREF = {
+    "workspaces": {
+        "workspace": [
+            {"name": "topp"},
+            {
+                "name": "cite",
+                "href": "http://example.org/geoserver/rest/workspaces/cite.json",
+            },
+        ]
+    }
+}
+WORKSPACE_DETAILS = {
+    "/geoserver/rest/workspaces/cite.json": {
+        "workspace": {
+            "name": "cite",
+            "isolated": True,
+            "dateCreated": "2024-01-15 10:00:00.000 UTC",
+            "dataStores": (
+                "http://example.org/geoserver/rest/workspaces/cite/"
+                "datastores.json"
+            ),
+            "coverageStores": (
+                "http://example.org/geoserver/rest/workspaces/cite/"
+                "coveragestores.json"
+            ),
+            "wmsStores": (
+                "http://example.org/geoserver/rest/workspaces/cite/"
+                "wmsstores.json"
+            ),
+            "wmtsStores": (
+                "http://example.org/geoserver/rest/workspaces/cite/"
+                "wmtsstores.json"
+            ),
+        }
+    },
+    "/geoserver/rest/workspaces/topp.json": {
+        "workspace": {
+            "name": "topp",
+            "isolated": False,
+            "dateCreated": "2024-01-16 11:00:00.000 UTC",
+            "dataStores": "",
+            "coverageStores": "",
+            "wmsStores": "",
+            "wmtsStores": "",
+        }
+    },
+}
+WORKSPACE_STORES = {
+    "/geoserver/rest/workspaces/cite/datastores.json": {
+        "dataStores": {
+            "dataStore": [
+                {"name": "roads"},
+                {"name": "buildings"},
+                {"name": "roads"},
+            ]
+        }
+    },
+    "/geoserver/rest/workspaces/cite/coveragestores.json": {
+        "coverageStores": {"coverageStore": {"name": "dem"}}
+    },
+    "/geoserver/rest/workspaces/cite/wmsstores.json": {"wmsStores": ""},
+    "/geoserver/rest/workspaces/cite/wmtsstores.json": {
+        "wmtsStores": {"wmtsStore": [{"name": "cache"}]}
+    },
+    "/geoserver/rest/workspaces/topp/datastores.json": {
+        "dataStores": {"dataStore": [{"name": "states_shapefile"}]}
+    },
+    "/geoserver/rest/workspaces/topp/coveragestores.json": {
+        "coverageStores": ""
+    },
+    "/geoserver/rest/workspaces/topp/wmsstores.json": {"wmsStores": ""},
+    "/geoserver/rest/workspaces/topp/wmtsstores.json": {"wmtsStores": ""},
+}
 LAYERS = {
     "layers": {
         "layer": [{"name": "topp:states"}, {"name": "cite:roads"}]
@@ -300,6 +373,17 @@ class GeoServerClientTest(unittest.TestCase):
     def _layer_routes(self) -> Dict[str, Route]:
         routes = self._routes()
         for path, payload in LAYER_DETAILS.items():
+            routes[path] = _json_route(payload)
+        return routes
+
+    def _workspace_routes(self) -> Dict[str, Route]:
+        routes = self._routes()
+        routes["/geoserver/rest/workspaces.json"] = _json_route(
+            WORKSPACES_WITH_HREF
+        )
+        for path, payload in WORKSPACE_DETAILS.items():
+            routes[path] = _json_route(payload)
+        for path, payload in WORKSPACE_STORES.items():
             routes[path] = _json_route(payload)
         return routes
 
@@ -670,6 +754,119 @@ class GeoServerClientTest(unittest.TestCase):
 
         with self.assertRaises(GeoServerResponseError):
             GeoServerClient(server.url).fetch_fonts()
+
+    def test_fetch_workspaces(self):
+        server = self._start(self._workspace_routes())
+
+        catalog = GeoServerClient(server.url).fetch_workspaces()
+
+        self.assertEqual(catalog.total, 2)
+        self.assertEqual(
+            [workspace.name for workspace in catalog.workspaces],
+            ["cite", "topp"],
+        )
+        cite, topp = catalog.workspaces
+        self.assertIs(cite.isolated, True)
+        self.assertEqual(cite.isolated_text, "Да")
+        self.assertEqual(cite.created, "2024-01-15 10:00:00.000 UTC")
+        self.assertEqual(cite.data_stores, ["buildings", "roads"])
+        self.assertEqual(cite.data_stores_text, "buildings, roads")
+        self.assertEqual(cite.coverage_stores, ["dem"])
+        self.assertEqual(cite.wms_stores, [])
+        self.assertEqual(cite.wms_stores_text, "—")
+        self.assertEqual(cite.wmts_stores, ["cache"])
+        self.assertEqual(cite.error, "")
+
+        self.assertIs(topp.isolated, False)
+        self.assertEqual(topp.isolated_text, "Нет")
+        self.assertEqual(topp.created, "2024-01-16 11:00:00.000 UTC")
+        self.assertEqual(topp.data_stores, ["states_shapefile"])
+        self.assertEqual(topp.coverage_stores, [])
+        self.assertEqual(topp.wms_stores, [])
+        self.assertEqual(topp.wmts_stores, [])
+        self.assertEqual(topp.error, "")
+        self.assertEqual(catalog.warnings, [])
+        self.assertIn("/geoserver/rest/workspaces.json", server.requests)
+        self.assertIn("/geoserver/rest/workspaces/cite.json", server.requests)
+        self.assertIn("/geoserver/rest/workspaces/topp.json", server.requests)
+        self.assertIn(
+            "/geoserver/rest/workspaces/topp/datastores.json",
+            server.requests,
+        )
+
+    def test_fetch_workspaces_detail_failure_keeps_row(self):
+        routes = self._routes()
+        routes["/geoserver/rest/workspaces.json"] = _json_route(
+            WORKSPACES_WITH_HREF
+        )
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_workspaces()
+
+        self.assertEqual(len(catalog.workspaces), 2)
+        self.assertTrue(
+            all(workspace.error for workspace in catalog.workspaces)
+        )
+        self.assertIn("HTTP 404", catalog.workspaces[0].error)
+        self.assertEqual(
+            [workspace.isolated_text for workspace in catalog.workspaces],
+            ["—", "—"],
+        )
+        self.assertEqual(catalog.workspaces[0].data_stores_text, "—")
+        self.assertTrue(
+            any(
+                "сведения о 2 рабочих областях" in warning
+                for warning in catalog.warnings
+            ),
+            catalog.warnings,
+        )
+        self.assertFalse(
+            any(path.endswith("/datastores.json") for path in server.requests)
+        )
+
+    def test_fetch_workspaces_store_failure_keeps_row(self):
+        routes = self._workspace_routes()
+        routes["/geoserver/rest/workspaces/cite/datastores.json"] = (
+            500,
+            "internal error",
+            "text/plain",
+        )
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_workspaces()
+
+        cite = catalog.workspaces[0]
+        self.assertEqual(cite.error, "")
+        self.assertEqual(cite.data_stores, [])
+        self.assertEqual(cite.data_stores_text, "—")
+        self.assertEqual(cite.coverage_stores, ["dem"])
+        self.assertEqual(catalog.warnings, [])
+
+    def test_fetch_workspaces_limit(self):
+        server = self._start(self._workspace_routes())
+
+        catalog = GeoServerClient(server.url).fetch_workspaces(limit=1)
+
+        self.assertEqual(catalog.total, 2)
+        self.assertEqual(len(catalog.workspaces), 1)
+        self.assertEqual(catalog.workspaces[0].name, "cite")
+        self.assertIn(
+            "Подробности получены для первых 1 из 2 рабочих областей",
+            catalog.warnings[0],
+        )
+
+    def test_fetch_workspaces_empty(self):
+        routes = self._routes()
+        routes["/geoserver/rest/workspaces.json"] = _json_route(
+            {"workspaces": ""}
+        )
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_workspaces()
+
+        self.assertEqual(catalog.total, 0)
+        self.assertEqual(catalog.workspaces, [])
+        self.assertEqual(catalog.warnings, [])
 
     def test_fetch_styles(self):
         routes = self._routes()

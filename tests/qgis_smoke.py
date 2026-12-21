@@ -38,6 +38,7 @@ app.initQgis()
 from zgeo_gs.panel import (  # noqa: E402
     FontsTask,
     StylesTask,
+    WorkspacesTask,
     ZGeoGsPanel,
 )
 from zgeo_gs.geoserver_client import (  # noqa: E402
@@ -46,6 +47,8 @@ from zgeo_gs.geoserver_client import (  # noqa: E402
     LayerInfo,
     StyleCatalog,
     StyleInfo,
+    WorkspaceCatalog,
+    WorkspaceInfo,
 )
 from zgeo_gs.layer_add import (  # noqa: E402
     LayerAddError,
@@ -105,12 +108,13 @@ panel = ZGeoGsPanel(FakeIface(window), window)
 assert panel.windowTitle() == "ZGeo-GS — GeoServer {}".format(
     plugin_version
 ), panel.windowTitle()
-assert panel._tabs.count() == 5
+assert panel._tabs.count() == 6
 assert panel._tabs.tabText(0) == "Соединение"
 assert panel._tabs.tabText(1) == "Информация"
 assert panel._tabs.tabText(2) == "Слои"
 assert panel._tabs.tabText(3) == "Шрифты"
 assert panel._tabs.tabText(4) == "Стили"
+assert panel._tabs.tabText(5) == "Рабочие Области"
 assert panel.server_edit.text() == "http://localhost:8080/geoserver"
 assert panel.login_edit.text() == "admin"
 assert panel.password_edit.text() == "geoserver"
@@ -476,6 +480,205 @@ styles_error_task = StylesTask(
 )
 assert styles_error_task.run() is False
 assert "нет доступа" in styles_error_task.error
+
+# Вкладка «Рабочие Области»
+workspaces_tab = panel.workspaces_tab
+assert workspaces_tab.refresh_button.text() == "Обновить"
+assert workspaces_tab.find_button.text() == "Найти"
+assert (
+    workspaces_tab.search_edit.placeholderText()
+    == "Быстрый поиск по рабочим областям…"
+)
+assert workspaces_tab.table.columnCount() == 7
+workspaces_headers = [
+    workspaces_tab.table.horizontalHeaderItem(column).text()
+    for column in range(workspaces_tab.table.columnCount())
+]
+assert workspaces_headers == [
+    "Рабочая область",
+    "Изолированная",
+    "Создана",
+    "Хранилища данных",
+    "Хранилища покрытий",
+    "WMS-хранилища",
+    "WMTS-хранилища",
+], workspaces_headers
+assert workspaces_tab.table.rowCount() == 0
+assert (
+    workspaces_tab.status_label.text()
+    == "Рабочие области не загружены."
+)
+assert (
+    workspaces_tab.table.contextMenuPolicy()
+    == Qt.ContextMenuPolicy.CustomContextMenu
+)
+assert workspaces_tab.export_button.text() == "Экспорт"
+assert [
+    action.text()
+    for action in workspaces_tab.export_button.menu().actions()
+] == ["Excel", "HTML"]
+
+workspaces_tab.set_loading(True)
+assert not workspaces_tab.refresh_button.isEnabled()
+assert not workspaces_tab.export_button.isEnabled()
+assert (
+    workspaces_tab.status_label.text() == "Загрузка рабочих областей…"
+)
+workspaces_tab.set_loading(False)
+assert workspaces_tab.refresh_button.isEnabled()
+assert workspaces_tab.export_button.isEnabled()
+
+workspaces_tab.set_workspaces(
+    [
+        WorkspaceInfo(
+            name="cite",
+            isolated=True,
+            created="2024-01-15 10:00:00.000 UTC",
+            data_stores=["buildings", "roads"],
+            coverage_stores=["dem"],
+            wmts_stores=["cache"],
+        ),
+        WorkspaceInfo(
+            name="topp",
+            isolated=False,
+            created="2024-01-16 11:00:00.000 UTC",
+            data_stores=["states_shapefile"],
+        ),
+        WorkspaceInfo(name="broken", error="HTTP 500"),
+    ]
+)
+assert workspaces_tab.table.rowCount() == 3
+workspace_rows = {
+    workspaces_tab.table.item(row, 0).text(): [
+        workspaces_tab.table.item(row, column).text()
+        for column in range(workspaces_tab.table.columnCount())
+    ]
+    for row in range(workspaces_tab.table.rowCount())
+}
+assert workspace_rows["cite"] == [
+    "cite",
+    "Да",
+    "2024-01-15 10:00:00.000 UTC",
+    "buildings, roads",
+    "dem",
+    "—",
+    "cache",
+], workspace_rows["cite"]
+assert workspace_rows["topp"] == [
+    "topp",
+    "Нет",
+    "2024-01-16 11:00:00.000 UTC",
+    "states_shapefile",
+    "—",
+    "—",
+    "—",
+], workspace_rows["topp"]
+assert workspace_rows["broken"] == [
+    "broken",
+    "—",
+    "",
+    "—",
+    "—",
+    "—",
+    "—",
+], workspace_rows["broken"]
+assert "Рабочих областей: 3" in workspaces_tab.status_label.text()
+broken_workspace_row = next(
+    row
+    for row in range(workspaces_tab.table.rowCount())
+    if workspaces_tab.table.item(row, 0).text() == "broken"
+)
+assert (
+    workspaces_tab.table.item(broken_workspace_row, 0).toolTip() == "HTTP 500"
+)
+
+workspaces_tab.search_edit.setText("dem")
+visible_workspaces = [
+    row
+    for row in range(workspaces_tab.table.rowCount())
+    if not workspaces_tab.table.isRowHidden(row)
+]
+assert len(visible_workspaces) == 1, visible_workspaces
+assert "показано: 1" in workspaces_tab.status_label.text(), (
+    workspaces_tab.status_label.text()
+)
+workspaces_tab._on_find_clicked()
+assert workspaces_tab.table.currentRow() == visible_workspaces[0]
+workspace_export_headers, workspace_export_rows = (
+    workspaces_tab._table_data()
+)
+assert workspace_export_headers == workspaces_headers
+assert len(workspace_export_rows) == 1, workspace_export_rows
+assert workspace_export_rows[0][0] == "cite", workspace_export_rows
+workspaces_tab.search_edit.clear()
+assert len(workspaces_tab._table_data()[1]) == 3
+
+captured_workspace_exports = []
+original_workspace_export = workspaces_tab._export
+workspaces_tab._export = lambda kind: captured_workspace_exports.append(kind)
+try:
+    workspaces_context = workspaces_tab._create_context_menu()
+    workspace_top_actions = workspaces_context.actions()
+    assert [action.text() for action in workspace_top_actions] == ["Экспорт"]
+    workspace_export_actions = workspace_top_actions[0].menu().actions()
+    assert [action.text() for action in workspace_export_actions] == [
+        "Excel",
+        "HTML",
+    ]
+    for action in workspace_export_actions:
+        action.trigger()
+finally:
+    workspaces_tab._export = original_workspace_export
+assert captured_workspace_exports == ["xlsx", "html"], (
+    captured_workspace_exports
+)
+
+workspace_refresh_events = []
+workspaces_tab.refresh_requested.connect(
+    lambda: workspace_refresh_events.append(True)
+)
+workspaces_tab.refresh_button.click()
+assert workspace_refresh_events == [True], workspace_refresh_events
+
+workspaces_tab.set_message("Рабочие области не найдены.", "#b8860b")
+assert "Рабочие области не найдены." in workspaces_tab.status_label.text()
+workspaces_tab.clear()
+assert workspaces_tab.table.rowCount() == 0
+assert (
+    workspaces_tab.status_label.text()
+    == "Рабочие области не загружены."
+)
+
+
+class FakeWorkspacesClient:
+    def __init__(self, catalog=None, error=None):
+        self._catalog = catalog
+        self._error = error
+
+    def fetch_workspaces(self):
+        if self._error is not None:
+            raise self._error
+        return self._catalog
+
+
+workspaces_task = WorkspacesTask(
+    FakeWorkspacesClient(
+        WorkspaceCatalog(
+            workspaces=[WorkspaceInfo(name="cite")],
+            total=1,
+        )
+    )
+)
+assert workspaces_task.run() is True
+assert workspaces_task.catalog.total == 1
+assert workspaces_task.catalog.workspaces[0].name == "cite"
+workspaces_error_task = WorkspacesTask(
+    FakeWorkspacesClient(
+        error=GeoServerError("нет доступа к рабочим областям")
+    )
+)
+assert workspaces_error_task.run() is False
+assert "нет доступа" in workspaces_error_task.error
 
 # Контекстное меню «Добавить» → «Как WMS» / «Как WFS» / «Как WMTS»
 menu_tab = LayersTab(window)

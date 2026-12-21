@@ -16,7 +16,7 @@ from version import read_plugin_version  # noqa: E402
 
 class PluginVersionTest(unittest.TestCase):
     def test_reads_project_metadata_version(self):
-        self.assertEqual(read_plugin_version(), "0.13.1")
+        self.assertEqual(read_plugin_version(), "0.14.0")
 
     def test_reads_custom_directory(self):
         with tempfile.TemporaryDirectory() as directory:

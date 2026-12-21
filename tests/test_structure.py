@@ -16,6 +16,7 @@ REQUIRED_FILES = (
     "layers_tab.py",
     "fonts_tab.py",
     "styles_tab.py",
+    "workspaces_tab.py",
     "layer_export.py",
     "style_export.py",
     "version.py",

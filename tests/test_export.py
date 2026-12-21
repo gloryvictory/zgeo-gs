@@ -56,6 +56,16 @@ class SuggestedFilenameTest(unittest.TestCase):
             r"^geoserver-fonts-\d{8}-\d{6}\.html$",
         )
 
+    def test_custom_prefix_for_workspaces(self):
+        self.assertRegex(
+            suggested_filename("xlsx", "workspaces"),
+            r"^geoserver-workspaces-\d{8}-\d{6}\.xlsx$",
+        )
+        self.assertRegex(
+            suggested_filename(".html", "workspaces"),
+            r"^geoserver-workspaces-\d{8}-\d{6}\.html$",
+        )
+
 
 class XlsxExportTest(unittest.TestCase):
     def test_writes_valid_workbook(self):
@@ -124,6 +134,29 @@ class XlsxExportTest(unittest.TestCase):
             self.assertIn("Times New Roman", sheet)
             self.assertIn("<autoFilter", sheet)
 
+    def test_writes_workspaces_workbook(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "workspaces.xlsx"
+            headers = [
+                "Рабочая область",
+                "Изолированная",
+                "Создана",
+            ]
+            rows = [["cite", "Да", "2024-01-15"], ["topp", "Нет", ""]]
+            write_xlsx(
+                path, headers, rows, sheet_name="Рабочие Области"
+            )
+
+            with zipfile.ZipFile(path) as archive:
+                workbook = archive.read("xl/workbook.xml").decode("utf-8")
+                sheet = archive.read("xl/worksheets/sheet1.xml").decode(
+                    "utf-8"
+                )
+            self.assertIn('name="Рабочие Области"', workbook)
+            self.assertIn("cite", sheet)
+            self.assertIn("topp", sheet)
+            self.assertIn("<autoFilter", sheet)
+
 
 class HtmlExportTest(unittest.TestCase):
     def test_writes_standalone_page(self):
@@ -170,6 +203,23 @@ class HtmlExportTest(unittest.TestCase):
             self.assertIn("<th>Шрифт</th>", text)
             self.assertIn("DejaVu Sans", text)
             self.assertIn("строк: 3", text)
+
+    def test_writes_workspaces_page(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "workspaces.html"
+            headers = ["Рабочая область", "Изолированная", "Создана"]
+            rows = [["cite", "Да", "2024-01-15"], ["topp", "Нет", ""]]
+            write_html(
+                path,
+                headers,
+                rows,
+                title="Рабочие Области GeoServer",
+            )
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("Рабочие Области GeoServer", text)
+            self.assertIn("<th>Рабочая область</th>", text)
+            self.assertIn("cite", text)
+            self.assertIn("строк: 2", text)
 
 
 if __name__ == "__main__":

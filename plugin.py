@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import configparser
-import re
 from pathlib import Path
 from typing import Optional
 
@@ -23,18 +21,6 @@ from .status_indicator import StatusIndicator
 PLUGIN_DIR = Path(__file__).resolve().parent
 MENU_NAME = "&ZGeo-GS"
 TOOLBAR_NAME = "ZGeo-GS"
-_TITLE_SUFFIX_RE = re.compile(r"\s*\[ZGeo-GS [^\]]*\]\s*$")
-
-
-def read_plugin_version() -> str:
-    """Версия плагина из ``metadata.txt`` (пустая строка при ошибке)."""
-
-    config = configparser.ConfigParser()
-    try:
-        config.read(PLUGIN_DIR / "metadata.txt", encoding="utf-8")
-        return config.get("general", "version", fallback="").strip()
-    except (OSError, configparser.Error):
-        return ""
 
 
 class ZGeoGsPlugin:
@@ -47,11 +33,6 @@ class ZGeoGsPlugin:
         self.panel: Optional[ZGeoGsPanel] = None
         self.status_indicator: Optional[StatusIndicator] = None
         self._status_bar = None
-        self._version = ""
-        self._version_label = ""
-        self._title_suffix = ""
-        self._main_window = None
-        self._updating_title = False
 
     def initGui(self) -> None:
         icon = QIcon(str(PLUGIN_DIR / "icon.svg"))
@@ -78,15 +59,12 @@ class ZGeoGsPlugin:
             add_toolbar_icon(self.action)
 
         self._add_status_indicator()
-        self._add_version_to_title()
 
         QTimer.singleShot(0, self._ensure_toolbar_visible)
         QTimer.singleShot(750, self._ensure_toolbar_visible)
         QTimer.singleShot(2500, self._ensure_toolbar_visible)
 
     def unload(self) -> None:
-        self._remove_version_from_title()
-
         if self.panel is not None:
             for signal, slot in (
                 (self.panel.connection_changed, self._on_connection_changed),
@@ -140,87 +118,6 @@ class ZGeoGsPlugin:
             except (TypeError, RuntimeError):
                 pass
             self.action = None
-
-    # ----------------------------------------------------- main window title
-
-    def _decorate_title(self, title: str) -> str:
-        if not self._version:
-            return title
-        base = _TITLE_SUFFIX_RE.sub("", title or "").rstrip()
-        if not base:
-            return self._version_label
-        return base + self._title_suffix
-
-    def _set_window_title(self, title: str) -> None:
-        window = self._main_window
-        if window is None or self._updating_title:
-            return
-        if window.windowTitle() == title:
-            return
-        self._updating_title = True
-        try:
-            window.setWindowTitle(title)
-        except (RuntimeError, AttributeError, TypeError):
-            pass
-        finally:
-            self._updating_title = False
-
-    def _on_window_title_changed(self, title: str) -> None:
-        if self._updating_title or not self._version:
-            return
-        self._set_window_title(self._decorate_title(str(title)))
-
-    def _add_version_to_title(self) -> None:
-        main_window = self.iface.mainWindow()
-        version = read_plugin_version()
-        if main_window is None or not version:
-            return
-
-        self._version = version
-        self._version_label = "ZGeo-GS {}".format(version)
-        self._title_suffix = " [{}]".format(self._version_label)
-        self._main_window = main_window
-        changed = getattr(main_window, "windowTitleChanged", None)
-        if changed is not None:
-            try:
-                changed.connect(self._on_window_title_changed)
-            except (TypeError, RuntimeError, AttributeError):
-                pass
-        try:
-            self._set_window_title(
-                self._decorate_title(main_window.windowTitle())
-            )
-        except (RuntimeError, AttributeError, TypeError):
-            pass
-
-    def _remove_version_from_title(self) -> None:
-        main_window = self._main_window
-        if main_window is not None:
-            changed = getattr(main_window, "windowTitleChanged", None)
-            if changed is not None:
-                try:
-                    changed.disconnect(self._on_window_title_changed)
-                except (TypeError, RuntimeError, AttributeError):
-                    pass
-            try:
-                current = main_window.windowTitle()
-                restored = _TITLE_SUFFIX_RE.sub("", current).rstrip()
-                if restored == self._version_label:
-                    restored = ""
-                if restored != current:
-                    self._updating_title = True
-                    try:
-                        main_window.setWindowTitle(restored)
-                    finally:
-                        self._updating_title = False
-            except (RuntimeError, AttributeError, TypeError):
-                pass
-
-        self._main_window = None
-        self._version = ""
-        self._version_label = ""
-        self._title_suffix = ""
-        self._updating_title = False
 
     # ------------------------------------------------------------ toolbar
 

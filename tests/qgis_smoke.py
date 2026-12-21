@@ -55,8 +55,9 @@ from zgeo_gs.layer_add import (  # noqa: E402
     create_ows_layer,
 )
 from zgeo_gs.layers_tab import LayersTab  # noqa: E402
-from zgeo_gs.plugin import ZGeoGsPlugin, read_plugin_version  # noqa: E402
+from zgeo_gs.plugin import ZGeoGsPlugin  # noqa: E402
 from zgeo_gs.status_indicator import StatusIndicator  # noqa: E402
+from zgeo_gs.version import read_plugin_version  # noqa: E402
 from zgeo_gs.wmts import WmtsLayerSettings  # noqa: E402
 
 
@@ -98,7 +99,12 @@ old_login = settings.value("zgeogs/login", None)
 settings.setValue("zgeogs/server", "http://localhost:8080/geoserver")
 settings.setValue("zgeogs/login", "admin")
 
+plugin_version = read_plugin_version()
+assert plugin_version, "версия плагина не прочитана из metadata.txt"
 panel = ZGeoGsPanel(FakeIface(window), window)
+assert panel.windowTitle() == "ZGeo-GS {} — GeoServer".format(
+    plugin_version
+), panel.windowTitle()
 assert panel._tabs.count() == 5
 assert panel._tabs.tabText(0) == "Соединение"
 assert panel._tabs.tabText(1) == "Информация"
@@ -206,6 +212,10 @@ assert fonts_tab.search_edit.placeholderText() == "Быстрый поиск п�
 assert fonts_tab.table.columnCount() == 1
 assert fonts_tab.table.horizontalHeaderItem(0).text() == "Шрифт"
 assert fonts_tab.table.rowCount() == 0
+assert (
+    fonts_tab.table.contextMenuPolicy()
+    == Qt.ContextMenuPolicy.CustomContextMenu
+)
 assert fonts_tab.status_label.text() == "Шрифты не загружены."
 assert fonts_tab.export_button.text() == "Экспорт"
 assert [
@@ -237,6 +247,23 @@ assert "показано: 2" in fonts_tab.status_label.text(), (
 font_headers, font_rows = fonts_tab._table_data()
 assert font_headers == ["Шрифт"], font_headers
 assert {row[0] for row in font_rows} == {"Arial", "Arial Bold"}, font_rows
+captured_font_exports = []
+original_font_export = fonts_tab._export
+fonts_tab._export = lambda kind: captured_font_exports.append(kind)
+try:
+    fonts_context = fonts_tab._create_context_menu()
+    font_top_actions = fonts_context.actions()
+    assert [action.text() for action in font_top_actions] == ["Экспорт"]
+    font_export_actions = font_top_actions[0].menu().actions()
+    assert [action.text() for action in font_export_actions] == [
+        "Excel",
+        "HTML",
+    ]
+    for action in font_export_actions:
+        action.trigger()
+finally:
+    fonts_tab._export = original_font_export
+assert captured_font_exports == ["xlsx", "html"], captured_font_exports
 fonts_tab.search_edit.clear()
 assert not any(
     fonts_tab.table.isRowHidden(row)
@@ -295,6 +322,10 @@ assert styles_headers == [
 ], styles_headers
 assert styles_tab.table.rowCount() == 0
 assert styles_tab.status_label.text() == "Стили не загружены."
+assert (
+    styles_tab.table.contextMenuPolicy()
+    == Qt.ContextMenuPolicy.CustomContextMenu
+)
 assert styles_tab.export_button.text() == "Экспорт"
 assert [
     action.text()
@@ -375,6 +406,29 @@ styles_tab.set_client(object())
 assert styles_tab._client is not None
 styles_tab.set_client(None)
 assert styles_tab._client is None
+captured_style_exports = []
+original_style_export = styles_tab._export
+original_style_export_sld = styles_tab._export_sld
+styles_tab._export = lambda kind: captured_style_exports.append(kind)
+styles_tab._export_sld = lambda: captured_style_exports.append("sld")
+try:
+    styles_context = styles_tab._create_context_menu()
+    style_top_actions = styles_context.actions()
+    assert [action.text() for action in style_top_actions] == ["Экспорт"]
+    style_export_actions = style_top_actions[0].menu().actions()
+    assert [action.text() for action in style_export_actions] == [
+        "Excel",
+        "HTML",
+        "SLD",
+    ]
+    for action in style_export_actions:
+        action.trigger()
+finally:
+    styles_tab._export = original_style_export
+    styles_tab._export_sld = original_style_export_sld
+assert captured_style_exports == ["xlsx", "html", "sld"], (
+    captured_style_exports
+)
 styles_tab.search_edit.clear()
 assert not any(
     styles_tab.table.isRowHidden(row)
@@ -452,7 +506,7 @@ assert menu_tab._layer_at_row(field_row) is vector_layer
 
 menu = menu_tab._create_context_menu(vector_layer)
 top_actions = menu.actions()
-assert [action.text() for action in top_actions] == ["Добавить"]
+assert [action.text() for action in top_actions] == ["Добавить", "Экспорт"]
 add_menu = top_actions[0].menu()
 assert add_menu is not None
 add_actions = add_menu.actions()
@@ -462,6 +516,21 @@ assert [action.text() for action in add_actions] == [
     "Как WMTS",
 ]
 assert all(action.isEnabled() for action in add_actions)
+
+export_menu = top_actions[1].menu()
+assert export_menu is not None
+export_actions = export_menu.actions()
+assert [action.text() for action in export_actions] == ["Excel", "HTML"]
+assert all(action.isEnabled() for action in export_actions)
+captured_exports = []
+original_export = menu_tab._export
+menu_tab._export = lambda kind: captured_exports.append(kind)
+try:
+    for action in export_actions:
+        action.trigger()
+finally:
+    menu_tab._export = original_export
+assert captured_exports == ["xlsx", "html"], captured_exports
 
 raster_menu = menu_tab._create_context_menu(raster_layer)
 raster_actions = raster_menu.actions()[0].menu().actions()
@@ -562,30 +631,17 @@ if old_login is None:
 else:
     settings.setValue("zgeogs/login", old_login)
 
-# Версия плагина в заголовке главного окна QGIS
-plugin_version = read_plugin_version()
-assert plugin_version, "версия плагина не прочитана из metadata.txt"
+# Версия плагина отображается в заголовке панели, а не главного окна QGIS
+assert panel.windowTitle() == "ZGeo-GS {} — GeoServer".format(
+    plugin_version
+), panel.windowTitle()
 title_window = QMainWindow()
 title_window.setWindowTitle("QGIS — тест")
 title_plugin = ZGeoGsPlugin(FakeIface(title_window))
 title_plugin.initGui()
-expected_suffix = "[ZGeo-GS {}]".format(plugin_version)
-assert title_window.windowTitle() == "QGIS — тест " + expected_suffix, (
-    title_window.windowTitle()
-)
+assert title_window.windowTitle() == "QGIS — тест", title_window.windowTitle()
 title_window.setWindowTitle("Проект — QGIS")
 app.processEvents()
-assert title_window.windowTitle() == "Проект — QGIS " + expected_suffix, (
-    title_window.windowTitle()
-)
-title_window.setWindowTitle("")
-assert (
-    title_window.windowTitle()
-    == "ZGeo-GS {}".format(plugin_version)
-), title_window.windowTitle()
-title_window.setWindowTitle("Проект — QGIS")
-app.processEvents()
-title_plugin.unload()
 assert title_window.windowTitle() == "Проект — QGIS", (
     title_window.windowTitle()
 )

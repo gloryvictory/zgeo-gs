@@ -93,6 +93,12 @@ class FontsTab(QWidget):
         )
         self.table.setSortingEnabled(True)
         self.table.setWordWrap(False)
+        self.table.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu
+        )
+        self.table.customContextMenuRequested.connect(
+            self._on_context_menu_requested
+        )
         layout.addWidget(self.table, 1)
 
         bottom = QHBoxLayout()
@@ -202,6 +208,27 @@ class FontsTab(QWidget):
             for row in range(self.table.rowCount())
             if not self.table.isRowHidden(row)
         ]
+
+    # ----------------------------------------------------- контекстное меню
+
+    def _create_context_menu(self) -> QMenu:
+        menu = QMenu(self)
+        export_menu = menu.addMenu("Экспорт")
+        export_menu.setEnabled(not self._loading)
+        export_excel_action = export_menu.addAction("Excel")
+        export_html_action = export_menu.addAction("HTML")
+        export_excel_action.triggered.connect(self._export_excel)
+        export_html_action.triggered.connect(self._export_html)
+        return menu
+
+    def _on_context_menu_requested(self, pos) -> None:
+        index = self.table.indexAt(pos)
+        if not index.isValid():
+            return
+        self.table.setCurrentCell(index.row(), 0)
+        self.table.selectRow(index.row())
+        menu = self._create_context_menu()
+        menu.exec(self.table.viewport().mapToGlobal(pos))
 
     # --------------------------------------------------------------- экспорт
 

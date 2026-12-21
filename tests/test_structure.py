@@ -18,6 +18,7 @@ REQUIRED_FILES = (
     "styles_tab.py",
     "layer_export.py",
     "style_export.py",
+    "version.py",
     "layer_add.py",
     "wmts.py",
     "geoserver_client.py",

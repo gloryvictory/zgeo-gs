@@ -53,6 +53,7 @@ from .layer_add import (
 from .fonts_tab import FontsTab
 from .layers_tab import LayersTab
 from .styles_tab import StylesTab
+from .version import read_plugin_version
 
 CONNECTED_COLOR = "#2e9e44"
 ERROR_COLOR = "#d9534f"
@@ -153,7 +154,11 @@ class ZGeoGsPanel(QDockWidget):
     connection_changed = pyqtSignal(bool, str)
 
     def __init__(self, iface, parent=None) -> None:
-        super().__init__("ZGeo-GS — GeoServer", parent)
+        version = read_plugin_version()
+        title = "ZGeo-GS — GeoServer"
+        if version:
+            title = "ZGeo-GS {} — GeoServer".format(version)
+        super().__init__(title, parent)
         self.iface = iface
         self._settings = QSettings()
         self._client: Optional[GeoServerClient] = None

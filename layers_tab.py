@@ -276,6 +276,13 @@ class LayersTab(QWidget):
         self.add_wms_action = actions["wms"]
         self.add_wfs_action = actions["wfs"]
         self.add_wmts_action = actions["wmts"]
+
+        export_menu = menu.addMenu("Экспорт")
+        export_menu.setEnabled(not self._loading)
+        export_excel_action = export_menu.addAction("Excel")
+        export_html_action = export_menu.addAction("HTML")
+        export_excel_action.triggered.connect(self._export_excel)
+        export_html_action.triggered.connect(self._export_html)
         return menu
 
     def _on_context_menu_requested(self, pos) -> None:
@@ -285,6 +292,7 @@ class LayersTab(QWidget):
         layer = self._layer_at_row(index.row())
         if layer is None:
             return
+        self.table.setCurrentCell(index.row(), 0)
         self.table.selectRow(index.row())
         menu = self._create_context_menu(layer)
         menu.exec(self.table.viewport().mapToGlobal(pos))

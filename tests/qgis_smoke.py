@@ -37,6 +37,7 @@ app.initQgis()
 
 from zgeo_gs.panel import (  # noqa: E402
     FontsTask,
+    StoresTask,
     StylesTask,
     WorkspacesTask,
     ZGeoGsPanel,
@@ -45,6 +46,8 @@ from zgeo_gs.geoserver_client import (  # noqa: E402
     GeoServerClient,
     GeoServerError,
     LayerInfo,
+    StoreCatalog,
+    StoreInfo,
     StyleCatalog,
     StyleInfo,
     WorkspaceCatalog,
@@ -108,13 +111,14 @@ panel = ZGeoGsPanel(FakeIface(window), window)
 assert panel.windowTitle() == "ZGeo-GS — GeoServer {}".format(
     plugin_version
 ), panel.windowTitle()
-assert panel._tabs.count() == 6
+assert panel._tabs.count() == 7
 assert panel._tabs.tabText(0) == "Соединение"
 assert panel._tabs.tabText(1) == "Информация"
 assert panel._tabs.tabText(2) == "Слои"
 assert panel._tabs.tabText(3) == "Шрифты"
 assert panel._tabs.tabText(4) == "Стили"
 assert panel._tabs.tabText(5) == "Рабочие Области"
+assert panel._tabs.tabText(6) == "Хранилища"
 assert panel.server_edit.text() == "http://localhost:8080/geoserver"
 assert panel.login_edit.text() == "admin"
 assert panel.password_edit.text() == "geoserver"
@@ -679,6 +683,228 @@ workspaces_error_task = WorkspacesTask(
 )
 assert workspaces_error_task.run() is False
 assert "нет доступа" in workspaces_error_task.error
+
+# Вкладка «Хранилища»
+stores_tab = panel.stores_tab
+assert stores_tab.refresh_button.text() == "Обновить"
+assert stores_tab.find_button.text() == "Найти"
+assert (
+    stores_tab.search_edit.placeholderText()
+    == "Быстрый поиск по хранилищам…"
+)
+assert stores_tab.table.columnCount() == 13
+stores_headers = [
+    stores_tab.table.horizontalHeaderItem(column).text()
+    for column in range(stores_tab.table.columnCount())
+]
+assert stores_headers == [
+    "Хранилище",
+    "Рабочая область",
+    "Вид",
+    "Тип",
+    "Включено",
+    "Описание",
+    "Хост",
+    "Порт",
+    "База данных",
+    "Схема",
+    "Пользователь",
+    "URL",
+    "Изменён",
+], stores_headers
+assert stores_tab.table.rowCount() == 0
+assert stores_tab.status_label.text() == "Хранилища не загружены."
+assert (
+    stores_tab.table.contextMenuPolicy()
+    == Qt.ContextMenuPolicy.CustomContextMenu
+)
+assert stores_tab.export_button.text() == "Экспорт"
+assert [
+    action.text() for action in stores_tab.export_button.menu().actions()
+] == ["Excel", "HTML"]
+
+stores_tab.set_loading(True)
+assert not stores_tab.refresh_button.isEnabled()
+assert not stores_tab.export_button.isEnabled()
+assert stores_tab.status_label.text() == "Загрузка хранилищ…"
+stores_tab.set_loading(False)
+assert stores_tab.refresh_button.isEnabled()
+assert stores_tab.export_button.isEnabled()
+
+stores_tab.set_stores(
+    [
+        StoreInfo(
+            name="roads",
+            workspace="cite",
+            kind="Хранилище данных",
+            type="PostGIS",
+            enabled=True,
+            description="Дороги региона",
+            host="db.example.org",
+            port="5432",
+            database="catalog",
+            schema="public",
+            user="gis_reader",
+            modified="2024-03-01 12:00:00.000 UTC",
+        ),
+        StoreInfo(
+            name="dem",
+            workspace="cite",
+            kind="Хранилище покрытий",
+            type="GeoTIFF",
+            enabled=False,
+            description="ЦМР",
+            url="file:dem.tif",
+        ),
+        StoreInfo(
+            name="broken",
+            workspace="topp",
+            kind="WMS-хранилище",
+            error="HTTP 500",
+        ),
+    ]
+)
+assert stores_tab.table.rowCount() == 3
+store_rows = {
+    stores_tab.table.item(row, 0).text(): [
+        stores_tab.table.item(row, column).text()
+        for column in range(stores_tab.table.columnCount())
+    ]
+    for row in range(stores_tab.table.rowCount())
+}
+assert store_rows["roads"] == [
+    "roads",
+    "cite",
+    "Хранилище данных",
+    "PostGIS",
+    "Да",
+    "Дороги региона",
+    "db.example.org",
+    "5432",
+    "catalog",
+    "public",
+    "gis_reader",
+    "",
+    "2024-03-01 12:00:00.000 UTC",
+], store_rows["roads"]
+assert store_rows["dem"] == [
+    "dem",
+    "cite",
+    "Хранилище покрытий",
+    "GeoTIFF",
+    "Нет",
+    "ЦМР",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "file:dem.tif",
+    "",
+], store_rows["dem"]
+assert store_rows["broken"] == [
+    "broken",
+    "topp",
+    "WMS-хранилище",
+    "",
+    "—",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+], store_rows["broken"]
+assert "Хранилищ: 3" in stores_tab.status_label.text()
+broken_store_row = next(
+    row
+    for row in range(stores_tab.table.rowCount())
+    if stores_tab.table.item(row, 0).text() == "broken"
+)
+assert stores_tab.table.item(broken_store_row, 0).toolTip() == "HTTP 500"
+
+stores_tab.search_edit.setText("PostGIS")
+visible_stores = [
+    row
+    for row in range(stores_tab.table.rowCount())
+    if not stores_tab.table.isRowHidden(row)
+]
+assert len(visible_stores) == 1, visible_stores
+assert "показано: 1" in stores_tab.status_label.text(), (
+    stores_tab.status_label.text()
+)
+stores_tab._on_find_clicked()
+assert stores_tab.table.currentRow() == visible_stores[0]
+store_export_headers, store_export_rows = stores_tab._table_data()
+assert store_export_headers == stores_headers
+assert len(store_export_rows) == 1, store_export_rows
+assert store_export_rows[0][0] == "roads", store_export_rows
+stores_tab.search_edit.clear()
+assert len(stores_tab._table_data()[1]) == 3
+
+captured_store_exports = []
+original_store_export = stores_tab._export
+stores_tab._export = lambda kind: captured_store_exports.append(kind)
+try:
+    stores_context = stores_tab._create_context_menu()
+    store_top_actions = stores_context.actions()
+    assert [action.text() for action in store_top_actions] == ["Экспорт"]
+    store_export_actions = store_top_actions[0].menu().actions()
+    assert [action.text() for action in store_export_actions] == [
+        "Excel",
+        "HTML",
+    ]
+    for action in store_export_actions:
+        action.trigger()
+finally:
+    stores_tab._export = original_store_export
+assert captured_store_exports == ["xlsx", "html"], captured_store_exports
+
+store_refresh_events = []
+stores_tab.refresh_requested.connect(
+    lambda: store_refresh_events.append(True)
+)
+stores_tab.refresh_button.click()
+assert store_refresh_events == [True], store_refresh_events
+
+stores_tab.set_message("Хранилища не найдены.", "#b8860b")
+assert "Хранилища не найдены." in stores_tab.status_label.text()
+stores_tab.clear()
+assert stores_tab.table.rowCount() == 0
+assert stores_tab.status_label.text() == "Хранилища не загружены."
+
+
+class FakeStoresClient:
+    def __init__(self, catalog=None, error=None):
+        self._catalog = catalog
+        self._error = error
+
+    def fetch_stores(self):
+        if self._error is not None:
+            raise self._error
+        return self._catalog
+
+
+stores_task = StoresTask(
+    FakeStoresClient(
+        StoreCatalog(
+            stores=[StoreInfo(name="roads", workspace="cite")],
+            total=1,
+        )
+    )
+)
+assert stores_task.run() is True
+assert stores_task.catalog.total == 1
+assert stores_task.catalog.stores[0].name == "roads"
+stores_error_task = StoresTask(
+    FakeStoresClient(
+        error=GeoServerError("нет доступа к хранилищам")
+    )
+)
+assert stores_error_task.run() is False
+assert "нет доступа" in stores_error_task.error
 
 # Контекстное меню «Добавить» → «Как WMS» / «Как WFS» / «Как WMTS»
 menu_tab = LayersTab(window)

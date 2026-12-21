@@ -134,6 +134,145 @@ WORKSPACE_STORES = {
     "/geoserver/rest/workspaces/topp/wmsstores.json": {"wmsStores": ""},
     "/geoserver/rest/workspaces/topp/wmtsstores.json": {"wmtsStores": ""},
 }
+STORE_WORKSPACES = {
+    "workspaces": {
+        "workspace": [
+            {
+                "name": "topp",
+                "href": "http://example.org/geoserver/rest/workspaces/topp.json",
+            },
+            {"name": "cite"},
+        ]
+    }
+}
+STORE_LISTS = {
+    "/geoserver/rest/workspaces/cite/datastores.json": {
+        "dataStores": {
+            "dataStore": [
+                {
+                    "name": "roads",
+                    "href": (
+                        "http://example.org/geoserver/rest/workspaces/cite/"
+                        "datastores/roads.json"
+                    ),
+                },
+                {"name": "roads"},
+            ]
+        }
+    },
+    "/geoserver/rest/workspaces/cite/coveragestores.json": {
+        "coverageStores": {
+            "coverageStore": {
+                "name": "dem",
+                "href": (
+                    "http://example.org/geoserver/rest/workspaces/cite/"
+                    "coveragestores/dem.json"
+                ),
+            }
+        }
+    },
+    "/geoserver/rest/workspaces/cite/wmsstores.json": {
+        "wmsStores": {
+            "wmsStore": [
+                {
+                    "name": "remote",
+                    "href": (
+                        "http://example.org/geoserver/rest/workspaces/cite/"
+                        "wmsstores/remote.json"
+                    ),
+                }
+            ]
+        }
+    },
+    "/geoserver/rest/workspaces/cite/wmtsstores.json": {
+        "wmtsStores": {
+            "wmtsStore": [
+                {
+                    "name": "tiles",
+                    "href": (
+                        "http://example.org/geoserver/rest/workspaces/cite/"
+                        "wmtsstores/tiles.json"
+                    ),
+                }
+            ]
+        }
+    },
+    "/geoserver/rest/workspaces/topp/datastores.json": {
+        "dataStores": {"dataStore": {"name": "states_shapefile"}}
+    },
+    "/geoserver/rest/workspaces/topp/coveragestores.json": {
+        "coverageStores": ""
+    },
+    "/geoserver/rest/workspaces/topp/wmsstores.json": {"wmsStores": ""},
+    "/geoserver/rest/workspaces/topp/wmtsstores.json": {"wmtsStores": ""},
+}
+STORE_DETAILS = {
+    "/geoserver/rest/workspaces/cite/datastores/roads.json": {
+        "dataStore": {
+            "name": "roads",
+            "description": "Дороги региона",
+            "type": "PostGIS",
+            "enabled": True,
+            "workspace": {"name": "cite"},
+            "connectionParameters": {
+                "entry": [
+                    {"@key": "host", "$": "db.example.org"},
+                    {"@key": "port", "$": "5432"},
+                    {"@key": "database", "$": "catalog"},
+                    {"@key": "schema", "$": "public"},
+                    {"@key": "user", "$": "gis_reader"},
+                    {"@key": "dbtype", "$": "postgis"},
+                    {"@key": "passwd", "$": "top-secret"},
+                ]
+            },
+            "dateModified": "2024-03-01 12:00:00.000 UTC",
+        }
+    },
+    "/geoserver/rest/workspaces/cite/coveragestores/dem.json": {
+        "coverageStore": {
+            "name": "dem",
+            "description": "Цифровая модель рельефа",
+            "type": "GeoTIFF",
+            "enabled": False,
+            "workspace": {"name": "cite"},
+            "url": "file:dem.tif",
+            "dateModified": "2024-03-02 12:00:00.000 UTC",
+        }
+    },
+    "/geoserver/rest/workspaces/cite/wmsstores/remote.json": {
+        "wmsStore": {
+            "name": "remote",
+            "description": "Удалённый WMS",
+            "enabled": True,
+            "workspace": {"name": "cite"},
+            "capabilitiesURL": "https://example.org/wms?service=WMS",
+            "user": "wms_user",
+            "dateModified": "2024-03-03 12:00:00.000 UTC",
+        }
+    },
+    "/geoserver/rest/workspaces/cite/wmtsstores/tiles.json": {
+        "wmtsStore": {
+            "name": "tiles",
+            "enabled": True,
+            "workspace": {"name": "cite"},
+            "capabilitiesURL": "https://example.org/wmts",
+            "dateModified": "2024-03-04 12:00:00.000 UTC",
+        }
+    },
+    "/geoserver/rest/workspaces/topp/datastores/states_shapefile.json": {
+        "dataStore": {
+            "name": "states_shapefile",
+            "type": "Shapefile",
+            "enabled": True,
+            "workspace": {"name": "topp"},
+            "connectionParameters": {
+                "entry": [
+                    {"@key": "url", "$": "file:data/states.shp"},
+                ]
+            },
+        }
+    },
+}
 LAYERS = {
     "layers": {
         "layer": [{"name": "topp:states"}, {"name": "cite:roads"}]
@@ -384,6 +523,17 @@ class GeoServerClientTest(unittest.TestCase):
         for path, payload in WORKSPACE_DETAILS.items():
             routes[path] = _json_route(payload)
         for path, payload in WORKSPACE_STORES.items():
+            routes[path] = _json_route(payload)
+        return routes
+
+    def _store_routes(self) -> Dict[str, Route]:
+        routes = self._routes()
+        routes["/geoserver/rest/workspaces.json"] = _json_route(
+            STORE_WORKSPACES
+        )
+        for path, payload in STORE_LISTS.items():
+            routes[path] = _json_route(payload)
+        for path, payload in STORE_DETAILS.items():
             routes[path] = _json_route(payload)
         return routes
 
@@ -875,6 +1025,159 @@ class GeoServerClientTest(unittest.TestCase):
 
         self.assertEqual(catalog.total, 0)
         self.assertEqual(catalog.workspaces, [])
+        self.assertEqual(catalog.warnings, [])
+
+    def test_fetch_stores(self):
+        server = self._start(self._store_routes())
+
+        catalog = GeoServerClient(server.url).fetch_stores()
+
+        self.assertEqual(catalog.total, 5)
+        self.assertEqual(
+            [(store.workspace, store.name) for store in catalog.stores],
+            [
+                ("cite", "roads"),
+                ("cite", "dem"),
+                ("cite", "remote"),
+                ("cite", "tiles"),
+                ("topp", "states_shapefile"),
+            ],
+        )
+        stores = {
+            (store.workspace, store.name): store
+            for store in catalog.stores
+        }
+
+        roads = stores[("cite", "roads")]
+        self.assertEqual(roads.kind, "Хранилище данных")
+        self.assertEqual(roads.type, "PostGIS")
+        self.assertIs(roads.enabled, True)
+        self.assertEqual(roads.enabled_text, "Да")
+        self.assertEqual(roads.description, "Дороги региона")
+        self.assertEqual(roads.host, "db.example.org")
+        self.assertEqual(roads.port, "5432")
+        self.assertEqual(roads.database, "catalog")
+        self.assertEqual(roads.schema, "public")
+        self.assertEqual(roads.user, "gis_reader")
+        self.assertEqual(roads.url, "")
+        self.assertEqual(roads.modified, "2024-03-01 12:00:00.000 UTC")
+        self.assertEqual(roads.error, "")
+
+        dem = stores[("cite", "dem")]
+        self.assertEqual(dem.kind, "Хранилище покрытий")
+        self.assertEqual(dem.type, "GeoTIFF")
+        self.assertIs(dem.enabled, False)
+        self.assertEqual(dem.enabled_text, "Нет")
+        self.assertEqual(dem.url, "file:dem.tif")
+        self.assertEqual(dem.description, "Цифровая модель рельефа")
+
+        remote = stores[("cite", "remote")]
+        self.assertEqual(remote.kind, "WMS-хранилище")
+        self.assertEqual(remote.type, "WMS")
+        self.assertEqual(remote.user, "wms_user")
+        self.assertEqual(remote.url, "https://example.org/wms?service=WMS")
+        self.assertEqual(remote.host, "")
+
+        tiles = stores[("cite", "tiles")]
+        self.assertEqual(tiles.kind, "WMTS-хранилище")
+        self.assertEqual(tiles.type, "WMTS")
+        self.assertEqual(tiles.url, "https://example.org/wmts")
+
+        states = stores[("topp", "states_shapefile")]
+        self.assertEqual(states.kind, "Хранилище данных")
+        self.assertEqual(states.type, "Shapefile")
+        self.assertIs(states.enabled, True)
+        self.assertEqual(states.url, "file:data/states.shp")
+        self.assertEqual(states.description, "")
+        self.assertEqual(states.modified, "")
+        self.assertEqual(catalog.warnings, [])
+        self.assertIn(
+            "/geoserver/rest/workspaces/topp/datastores.json",
+            server.requests,
+        )
+        self.assertIn(
+            "/geoserver/rest/workspaces/topp/datastores/"
+            "states_shapefile.json",
+            server.requests,
+        )
+        self.assertIn(
+            "/geoserver/rest/workspaces/cite/datastores/roads.json",
+            server.requests,
+        )
+
+    def test_fetch_stores_detail_failure_keeps_row(self):
+        routes = self._store_routes()
+        del routes[
+            "/geoserver/rest/workspaces/cite/datastores/roads.json"
+        ]
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_stores()
+
+        self.assertEqual(len(catalog.stores), 5)
+        roads = catalog.stores[0]
+        self.assertEqual(roads.name, "roads")
+        self.assertIn("HTTP 404", roads.error)
+        self.assertIsNone(roads.enabled)
+        self.assertEqual(roads.enabled_text, "—")
+        self.assertEqual(roads.type, "")
+        self.assertEqual(catalog.stores[1].error, "")
+        self.assertIn(
+            "Не удалось получить сведения о 1 хранилищах.",
+            catalog.warnings,
+        )
+
+    def test_fetch_stores_limit(self):
+        server = self._start(self._store_routes())
+
+        catalog = GeoServerClient(server.url).fetch_stores(limit=2)
+
+        self.assertEqual(catalog.total, 5)
+        self.assertEqual(len(catalog.stores), 5)
+        detailed = catalog.stores[:2]
+        self.assertEqual(
+            [store.name for store in detailed], ["roads", "dem"]
+        )
+        self.assertTrue(all(store.enabled is not None for store in detailed))
+        remote = catalog.stores[2]
+        self.assertEqual(remote.name, "remote")
+        self.assertEqual(remote.kind, "WMS-хранилище")
+        self.assertIsNone(remote.enabled)
+        self.assertEqual(remote.enabled_text, "—")
+        self.assertEqual(remote.error, "")
+        self.assertIn(
+            "Подробности получены для первых 2 из 5 хранилищ.",
+            catalog.warnings[0],
+        )
+        self.assertNotIn(
+            "/geoserver/rest/workspaces/cite/wmsstores/remote.json",
+            server.requests,
+        )
+
+    def test_fetch_stores_ignores_list_failure(self):
+        routes = self._store_routes()
+        del routes["/geoserver/rest/workspaces/cite/wmsstores.json"]
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_stores()
+
+        self.assertEqual(catalog.total, 4)
+        self.assertEqual(catalog.warnings, [])
+        self.assertNotIn(
+            "remote", [store.name for store in catalog.stores]
+        )
+
+    def test_fetch_stores_empty(self):
+        routes = self._routes()
+        routes["/geoserver/rest/workspaces.json"] = _json_route(
+            {"workspaces": ""}
+        )
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_stores()
+
+        self.assertEqual(catalog.total, 0)
+        self.assertEqual(catalog.stores, [])
         self.assertEqual(catalog.warnings, [])
 
     def test_fetch_styles(self):

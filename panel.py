@@ -43,6 +43,7 @@ from .geoserver_client import (
     GeoServerInfo,
     LayerCatalog,
     LayerInfo,
+    StoreCatalog,
     StyleCatalog,
     WorkspaceCatalog,
 )
@@ -53,6 +54,7 @@ from .layer_add import (
 )
 from .fonts_tab import FontsTab
 from .layers_tab import LayersTab
+from .stores_tab import StoresTab
 from .styles_tab import StylesTab
 from .version import read_plugin_version
 from .workspaces_tab import WorkspacesTab
@@ -171,9 +173,30 @@ class WorkspacesTask(QgsTask):
         return True
 
 
+class StoresTask(QgsTask):
+    """Фоновая загрузка хранилищ GeoServer и сведений о них."""
+
+    def __init__(self, client: GeoServerClient) -> None:
+        super().__init__("ZGeo-GS: загрузка хранилищ")
+        self.client = client
+        self.catalog: Optional[StoreCatalog] = None
+        self.error = ""
+
+    def run(self) -> bool:
+        try:
+            self.catalog = self.client.fetch_stores()
+        except GeoServerError as error:
+            self.error = str(error)
+            return False
+        except Exception as error:  # noqa: BLE001 - задача не должна падать
+            self.error = "Непредвиденная ошибка: {}".format(error)
+            return False
+        return True
+
+
 class ZGeoGsPanel(QDockWidget):
     """Док-панель с вкладками «Соединение», «Информация», «Слои», «Шрифты»,
-    «Стили» и «Рабочие Области»."""
+    «Стили», «Рабочие Области» и «Хранилища»."""
 
     connection_changed = pyqtSignal(bool, str)
 
@@ -192,6 +215,7 @@ class ZGeoGsPanel(QDockWidget):
         self._fonts_task: Optional[FontsTask] = None
         self._styles_task: Optional[StylesTask] = None
         self._workspaces_task: Optional[WorkspacesTask] = None
+        self._stores_task: Optional[StoresTask] = None
         self._pending_client: Optional[GeoServerClient] = None
         self._pending_mode = ""
         self._busy = False
@@ -200,6 +224,7 @@ class ZGeoGsPanel(QDockWidget):
         self._fonts_loaded = False
         self._styles_loaded = False
         self._workspaces_loaded = False
+        self._stores_loaded = False
 
         self.setObjectName("ZGeoGsPanel")
         self.setAllowedAreas(
@@ -244,6 +269,11 @@ class ZGeoGsPanel(QDockWidget):
             self._on_workspaces_refresh_clicked
         )
         self._tabs.addTab(self.workspaces_tab, "Рабочие Области")
+        self.stores_tab = StoresTab(self)
+        self.stores_tab.refresh_requested.connect(
+            self._on_stores_refresh_clicked
+        )
+        self._tabs.addTab(self.stores_tab, "Хранилища")
         self._tabs.currentChanged.connect(self._on_tab_changed)
         self.setWidget(self._tabs)
 
@@ -430,6 +460,9 @@ class ZGeoGsPanel(QDockWidget):
         self._stop_workspaces_task()
         self._workspaces_loaded = False
         self.workspaces_tab.clear()
+        self._stop_stores_task()
+        self._stores_loaded = False
+        self.stores_tab.clear()
         self._update_connection_ui()
         self._set_connection_message("Не подключено", ERROR_COLOR)
         self._set_info_message("")
@@ -510,6 +543,7 @@ class ZGeoGsPanel(QDockWidget):
             self._start_fonts_load()
             self._start_styles_load()
             self._start_workspaces_load()
+            self._start_stores_load()
             return
 
         self._info = task.info
@@ -584,6 +618,13 @@ class ZGeoGsPanel(QDockWidget):
             and self._workspaces_task is None
         ):
             self._start_workspaces_load()
+        if (
+            index == 6
+            and self._connected
+            and not self._stores_loaded
+            and self._stores_task is None
+        ):
+            self._start_stores_load()
 
     def _on_layers_refresh_clicked(self) -> None:
         if not self._connected or self._client is None:
@@ -1010,6 +1051,106 @@ class ZGeoGsPanel(QDockWidget):
         except (RuntimeError, AttributeError):
             pass
 
+    # --------------------------------------------------------------- stores
+
+    def _on_stores_refresh_clicked(self) -> None:
+        if not self._connected or self._client is None:
+            return
+        if self._stores_task is not None:
+            return
+        self._start_stores_load()
+
+    def _start_stores_load(self) -> None:
+        client = self._client
+        if (
+            client is None
+            or not self._connected
+            or self._stores_task is not None
+        ):
+            return
+
+        task = StoresTask(client)
+        task.taskCompleted.connect(
+            lambda: self._on_stores_completed(task, client)
+        )
+        task.taskTerminated.connect(
+            lambda: self._on_stores_terminated(task)
+        )
+        self._stores_task = task
+        self.stores_tab.set_loading(True)
+
+        manager = QgsApplication.taskManager()
+        if manager is None:
+            self._finish_stores_task()
+            self.stores_tab.set_message(
+                "Менеджер задач QGIS недоступен.", ERROR_COLOR
+            )
+            return
+        try:
+            manager.addTask(task)
+        except (RuntimeError, TypeError) as error:
+            self._finish_stores_task()
+            self.stores_tab.set_message(
+                "Не удалось запустить запрос хранилищ: {}".format(error),
+                ERROR_COLOR,
+            )
+
+    def _on_stores_completed(
+        self, task: StoresTask, client: GeoServerClient
+    ) -> None:
+        if self._stores_task is not task:
+            return
+        self._finish_stores_task()
+
+        if not self._connected or self._client is not client:
+            return
+
+        catalog = task.catalog
+        if catalog is None:
+            self.stores_tab.set_message(
+                "Сервер не вернул список хранилищ.", ERROR_COLOR
+            )
+            return
+
+        self.stores_tab.set_stores(catalog.stores)
+        self._stores_loaded = True
+        messages = list(catalog.warnings)
+        if not catalog.stores:
+            messages.insert(0, "Хранилища не найдены.")
+        if messages:
+            color = ERROR_COLOR if not catalog.stores else WARNING_COLOR
+            self.stores_tab.set_message(" ".join(messages), color)
+
+    def _on_stores_terminated(self, task: StoresTask) -> None:
+        if self._stores_task is not task:
+            return
+        self._finish_stores_task()
+
+        message = task.error or "Запрос списка хранилищ прерван."
+        self._log_warning(message)
+        if self._connected:
+            self.stores_tab.set_message(message, ERROR_COLOR)
+
+    def _finish_stores_task(self) -> None:
+        self._stores_task = None
+        self.stores_tab.set_loading(False)
+
+    def _stop_stores_task(self) -> None:
+        task = self._stores_task
+        self._stores_task = None
+        self.stores_tab.set_loading(False)
+        if task is None:
+            return
+        for signal in (task.taskCompleted, task.taskTerminated):
+            try:
+                signal.disconnect()
+            except (TypeError, RuntimeError):
+                pass
+        try:
+            task.cancel()
+        except (RuntimeError, AttributeError):
+            pass
+
     # ------------------------------------------------------------- state
 
     def _set_busy(self, busy: bool) -> None:
@@ -1253,6 +1394,7 @@ class ZGeoGsPanel(QDockWidget):
         self._stop_fonts_task()
         self._stop_styles_task()
         self._stop_workspaces_task()
+        self._stop_stores_task()
         self._connected = False
 
         task = self._task

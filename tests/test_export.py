@@ -66,6 +66,16 @@ class SuggestedFilenameTest(unittest.TestCase):
             r"^geoserver-workspaces-\d{8}-\d{6}\.html$",
         )
 
+    def test_custom_prefix_for_stores(self):
+        self.assertRegex(
+            suggested_filename("xlsx", "stores"),
+            r"^geoserver-stores-\d{8}-\d{6}\.xlsx$",
+        )
+        self.assertRegex(
+            suggested_filename(".html", "stores"),
+            r"^geoserver-stores-\d{8}-\d{6}\.html$",
+        )
+
 
 class XlsxExportTest(unittest.TestCase):
     def test_writes_valid_workbook(self):
@@ -157,6 +167,23 @@ class XlsxExportTest(unittest.TestCase):
             self.assertIn("topp", sheet)
             self.assertIn("<autoFilter", sheet)
 
+    def test_writes_stores_workbook(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "stores.xlsx"
+            headers = ["Хранилище", "Рабочая область", "Тип"]
+            rows = [["roads", "cite", "PostGIS"], ["dem", "cite", "GeoTIFF"]]
+            write_xlsx(path, headers, rows, sheet_name="Хранилища")
+
+            with zipfile.ZipFile(path) as archive:
+                workbook = archive.read("xl/workbook.xml").decode("utf-8")
+                sheet = archive.read("xl/worksheets/sheet1.xml").decode(
+                    "utf-8"
+                )
+            self.assertIn('name="Хранилища"', workbook)
+            self.assertIn("roads", sheet)
+            self.assertIn("PostGIS", sheet)
+            self.assertIn("<autoFilter", sheet)
+
 
 class HtmlExportTest(unittest.TestCase):
     def test_writes_standalone_page(self):
@@ -219,6 +246,23 @@ class HtmlExportTest(unittest.TestCase):
             self.assertIn("Рабочие Области GeoServer", text)
             self.assertIn("<th>Рабочая область</th>", text)
             self.assertIn("cite", text)
+            self.assertIn("строк: 2", text)
+
+    def test_writes_stores_page(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "stores.html"
+            headers = ["Хранилище", "Рабочая область", "Тип"]
+            rows = [["roads", "cite", "PostGIS"], ["dem", "cite", "GeoTIFF"]]
+            write_html(
+                path,
+                headers,
+                rows,
+                title="Хранилища GeoServer",
+            )
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("Хранилища GeoServer", text)
+            self.assertIn("<th>Хранилище</th>", text)
+            self.assertIn("PostGIS", text)
             self.assertIn("строк: 2", text)
 
 

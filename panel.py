@@ -389,6 +389,7 @@ class ZGeoGsPanel(QDockWidget):
         self.fonts_tab.clear()
         self._stop_styles_task()
         self._styles_loaded = False
+        self.styles_tab.set_client(None)
         self.styles_tab.clear()
         self._update_connection_ui()
         self._set_connection_message("Не подключено", ERROR_COLOR)
@@ -452,6 +453,7 @@ class ZGeoGsPanel(QDockWidget):
 
         if mode == "connect" and client is not None:
             self._client = client
+            self.styles_tab.set_client(client)
             self._connected = True
             self._info = task.info
             self._save_settings()
@@ -1108,6 +1110,7 @@ class ZGeoGsPanel(QDockWidget):
         self._pending_client = None
         self._pending_mode = ""
         self._client = None
+        self.styles_tab.set_client(None)
         if task is None:
             return
         for signal in (task.taskCompleted, task.taskTerminated):

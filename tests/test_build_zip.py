@@ -35,6 +35,7 @@ class BuildZipTest(unittest.TestCase):
         self.assertIn("zgeo_gs/fonts_tab.py", names)
         self.assertIn("zgeo_gs/styles_tab.py", names)
         self.assertIn("zgeo_gs/layer_export.py", names)
+        self.assertIn("zgeo_gs/style_export.py", names)
         self.assertIn("zgeo_gs/layer_add.py", names)
         self.assertIn("zgeo_gs/wmts.py", names)
         self.assertIn("zgeo_gs/geoserver_client.py", names)

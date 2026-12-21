@@ -8,6 +8,7 @@ from qgis.PyQt.QtCore import QTimer, Qt, pyqtSignal
 from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
@@ -22,8 +23,9 @@ from qgis.PyQt.QtWidgets import (
     QWidget,
 )
 
-from .geoserver_client import StyleInfo
+from .geoserver_client import GeoServerError, StyleInfo
 from .layer_export import suggested_filename, write_html, write_xlsx
+from .style_export import save_style_sld, suggested_sld_filename
 
 CONNECTED_COLOR = "#2e9e44"
 ERROR_COLOR = "#d9534f"
@@ -50,6 +52,7 @@ class StylesTab(QWidget):
         self._loading = False
         self._message = ""
         self._message_color = ""
+        self._client = None
         self._build_ui()
 
     # ------------------------------------------------------------------ UI
@@ -122,13 +125,19 @@ class StylesTab(QWidget):
 
         self.export_button = QPushButton("Экспорт", self)
         self.export_button.setToolTip(
-            "Экспортировать видимые строки таблицы стилей в Excel или HTML"
+            "Экспортировать видимые строки таблицы стилей в Excel или HTML, "
+            "а выбранный стиль — в SLD"
         )
         menu = QMenu(self.export_button)
         self.export_excel_action = menu.addAction("Excel")
         self.export_html_action = menu.addAction("HTML")
+        self.export_sld_action = menu.addAction("SLD")
+        self.export_sld_action.setToolTip(
+            "Экспортировать выбранный стиль GeoServer в файл SLD"
+        )
         self.export_excel_action.triggered.connect(self._export_excel)
         self.export_html_action.triggered.connect(self._export_html)
+        self.export_sld_action.triggered.connect(self._export_sld)
         self.export_button.setMenu(menu)
         bottom.addWidget(self.export_button)
 
@@ -138,6 +147,11 @@ class StylesTab(QWidget):
 
     def has_data(self) -> bool:
         return bool(self._styles)
+
+    def set_client(self, client) -> None:
+        """Запомнить REST-клиент для экспорта стилей в SLD."""
+
+        self._client = client
 
     def clear(self) -> None:
         """Очистить таблицу и состояние поиска."""
@@ -301,6 +315,96 @@ class StylesTab(QWidget):
 
     def _export_html(self) -> None:
         self._export("html")
+
+    def _selected_style(self) -> Optional[StyleInfo]:
+        """Выбранный стиль или единственный видимый стиль таблицы."""
+
+        visible = self._visible_rows()
+        if not visible:
+            return None
+        current = self.table.currentRow()
+        if current in visible:
+            row = current
+        elif len(visible) == 1:
+            row = visible[0]
+        else:
+            return None
+        item = self.table.item(row, 0)
+        if item is None:
+            return None
+        style = item.data(Qt.ItemDataRole.UserRole)
+        return style if isinstance(style, StyleInfo) else None
+
+    def _export_sld(self) -> None:
+        if self._loading:
+            return
+
+        if not self._visible_rows():
+            QMessageBox.information(
+                self,
+                "ZGeo-GS — экспорт",
+                "В таблице нет строк для экспорта.",
+            )
+            return
+
+        style = self._selected_style()
+        if style is None:
+            QMessageBox.information(
+                self,
+                "ZGeo-GS — экспорт",
+                "Выберите стиль в таблице для экспорта в SLD.",
+            )
+            return
+
+        client = self._client
+        if client is None:
+            QMessageBox.warning(
+                self,
+                "ZGeo-GS — экспорт",
+                "Сначала подключитесь к GeoServer на вкладке «Соединение».",
+            )
+            return
+
+        path, _selected = QFileDialog.getSaveFileName(
+            self,
+            "Экспорт стиля в SLD",
+            suggested_sld_filename(style),
+            "SLD (*.sld)",
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".sld"):
+            path += ".sld"
+
+        set_cursor = getattr(QApplication, "setOverrideCursor", None)
+        restore_cursor = getattr(QApplication, "restoreOverrideCursor", None)
+        if callable(set_cursor):
+            set_cursor(Qt.CursorShape.WaitCursor)
+        error_text = ""
+        try:
+            save_style_sld(client, style, path)
+        except (GeoServerError, OSError) as error:
+            error_text = str(error)
+        finally:
+            if callable(restore_cursor):
+                restore_cursor()
+
+        if error_text:
+            QMessageBox.warning(
+                self,
+                "ZGeo-GS — экспорт",
+                "Не удалось сохранить SLD:\n{}".format(error_text),
+            )
+            return
+
+        self.set_message(
+            "экспортирован SLD: {}".format(style.name), CONNECTED_COLOR
+        )
+        QMessageBox.information(
+            self,
+            "ZGeo-GS — экспорт",
+            "Файл сохранён:\n{}".format(path),
+        )
 
     def _table_data(self):
         headers = [

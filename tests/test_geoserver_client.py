@@ -1168,6 +1168,94 @@ class GeoServerClientTest(unittest.TestCase):
         with self.assertRaises(GeoServerResponseError):
             GeoServerClient(server.url).fetch_styles()
 
+    def test_fetch_style_sld_global_and_workspace(self):
+        global_sld = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<StyledLayerDescriptor version="1.0.0">'
+            "<NamedLayer><Name>burg</Name></NamedLayer>"
+            "</StyledLayerDescriptor>"
+        ).encode("utf-8")
+        workspace_sld = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<StyledLayerDescriptor version="1.0.0">'
+            "<NamedLayer><Name>test111</Name></NamedLayer>"
+            "</StyledLayerDescriptor>"
+        ).encode("utf-8")
+        routes = self._routes()
+        routes["/geoserver/rest/styles/burg.sld"] = (
+            200,
+            global_sld,
+            "application/vnd.ogc.sld+xml",
+        )
+        routes[
+            "/geoserver/rest/workspaces/test1/styles/test111.sld"
+        ] = (200, workspace_sld, "application/vnd.ogc.sld+xml")
+        server = self._start(routes)
+        client = GeoServerClient(server.url)
+
+        self.assertEqual(client.fetch_style_sld("burg"), global_sld)
+        self.assertEqual(
+            client.fetch_style_sld("test111", "test1"), workspace_sld
+        )
+        self.assertIn("/geoserver/rest/styles/burg.sld", server.requests)
+        self.assertIn(
+            "/geoserver/rest/workspaces/test1/styles/test111.sld",
+            server.requests,
+        )
+
+    def test_fetch_style_sld_encodes_name(self):
+        content = b"<StyledLayerDescriptor/>"
+        routes = self._routes()
+        routes["/geoserver/rest/styles/my%20style.sld"] = (
+            200,
+            content,
+            "application/vnd.ogc.sld+xml",
+        )
+        server = self._start(routes)
+
+        result = GeoServerClient(server.url).fetch_style_sld(" my style ")
+
+        self.assertEqual(result, content)
+        self.assertIn(
+            "/geoserver/rest/styles/my%20style.sld", server.requests
+        )
+
+    def test_fetch_style_sld_rejects_empty_html_and_plain_text(self):
+        routes = self._routes()
+        routes["/geoserver/rest/styles/empty.sld"] = (
+            200,
+            b" \n",
+            "application/vnd.ogc.sld+xml",
+        )
+        routes["/geoserver/rest/styles/html.sld"] = (
+            200,
+            b"<!DOCTYPE html><html><body>login</body></html>",
+            "text/html",
+        )
+        routes["/geoserver/rest/styles/plain.sld"] = (
+            200,
+            "not xml",
+            "text/plain",
+        )
+        server = self._start(routes)
+        client = GeoServerClient(server.url)
+
+        for name in ("empty", "html", "plain"):
+            with self.subTest(name=name):
+                with self.assertRaises(GeoServerResponseError):
+                    client.fetch_style_sld(name)
+        with self.assertRaises(ValueError):
+            client.fetch_style_sld("  ")
+
+    def test_fetch_style_sld_missing_raises_response_error(self):
+        server = self._start(self._routes())
+
+        with self.assertRaises(GeoServerResponseError) as context:
+            GeoServerClient(server.url).fetch_style_sld("missing")
+
+        self.assertIn("SLD-стиль", str(context.exception))
+        self.assertIn("HTTP 404", str(context.exception))
+
     def test_wrong_password_raises_auth_error(self):
         server = self._start({}, login="admin", password="another")
         client = GeoServerClient(server.url, "admin", "geoserver")

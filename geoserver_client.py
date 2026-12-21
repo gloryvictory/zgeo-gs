@@ -514,6 +514,49 @@ class GeoServerClient:
             )
         return catalog
 
+    def fetch_style_sld(self, name: str, workspace: str = "") -> bytes:
+        """Получить SLD-описание стиля через REST API GeoServer.
+
+        Для глобального стиля запрашивается ``/rest/styles/{name}.sld``, для
+        стиля рабочей области — ``/rest/workspaces/{workspace}/styles/
+        {name}.sld``. Возвращается исходное содержимое XML без изменений.
+        """
+
+        clean_name = (name or "").strip()
+        if not clean_name:
+            raise ValueError("Не указано имя стиля.")
+        encoded_name = quote(clean_name, safe=":")
+        clean_workspace = (workspace or "").strip()
+        if clean_workspace:
+            path = "workspaces/{}/styles/{}.sld".format(
+                quote(clean_workspace, safe=""), encoded_name
+            )
+        else:
+            path = "styles/{}.sld".format(encoded_name)
+
+        raw = self._get_url(self.endpoint(path), "SLD-стиль")
+        if not raw.strip():
+            raise GeoServerResponseError(
+                "Сервер вернул пустой SLD для стиля «{}».".format(
+                    clean_name
+                )
+            )
+        try:
+            text = _decode_json(raw).lstrip("\ufeff \t\r\n").lower()
+        except UnicodeDecodeError:
+            text = ""
+        if text.startswith("<!doctype html") or text.startswith("<html"):
+            raise GeoServerResponseError(
+                "Сервер вернул HTML вместо SLD для стиля «{}».".format(
+                    clean_name
+                )
+            )
+        if not text.startswith("<"):
+            raise GeoServerResponseError(
+                "Сервер вернул не XML SLD для стиля «{}».".format(clean_name)
+            )
+        return raw
+
     def _fetch_workspace_styles(
         self, workspace: str, workspace_href: str = ""
     ) -> Tuple[str, List[Tuple[str, str]]]:

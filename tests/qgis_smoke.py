@@ -282,7 +282,7 @@ assert styles_tab.export_button.text() == "Экспорт"
 assert [
     action.text()
     for action in styles_tab.export_button.menu().actions()
-] == ["Excel", "HTML"]
+] == ["Excel", "HTML", "SLD"]
 
 styles_tab.set_loading(True)
 assert not styles_tab.refresh_button.isEnabled()
@@ -352,6 +352,12 @@ assert len(export_rows) == 1, export_rows
 assert export_rows[0][:4] == ["roads", "cite", "sld", "1.1.0"], export_rows
 styles_tab._on_find_clicked()
 assert styles_tab.table.currentRow() == visible[0]
+assert styles_tab._selected_style().name == "roads"
+assert styles_tab._selected_style().workspace == "cite"
+styles_tab.set_client(object())
+assert styles_tab._client is not None
+styles_tab.set_client(None)
+assert styles_tab._client is None
 styles_tab.search_edit.clear()
 assert not any(
     styles_tab.table.isRowHidden(row)

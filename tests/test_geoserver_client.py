@@ -741,7 +741,19 @@ class GeoServerClientTest(unittest.TestCase):
     def test_fetch_styles_includes_workspace_styles(self):
         routes = self._routes()
         routes["/geoserver/rest/workspaces.json"] = _json_route(
-            {"workspaces": {"workspace": [{"name": "cite"}]}}
+            {
+                "workspaces": {
+                    "workspace": [
+                        {
+                            "name": "cite",
+                            "href": (
+                                "http://example.org/geoserver/rest/"
+                                "workspaces/cite.json"
+                            ),
+                        }
+                    ]
+                }
+            }
         )
         routes["/geoserver/rest/styles.json"] = _json_route(
             {
@@ -942,6 +954,219 @@ class GeoServerClientTest(unittest.TestCase):
             catalog.styles[0].error,
             "Неожиданный формат описания стиля.",
         )
+
+    def test_fetch_styles_workspace_without_json_suffix(self):
+        routes = self._routes()
+        routes["/geoserver/rest/styles.json"] = _json_route({"styles": ""})
+        routes["/geoserver/rest/workspaces.json"] = _json_route(
+            {
+                "workspaces": {
+                    "workspace": [
+                        {
+                            "name": "cite",
+                            "href": (
+                                "http://example.org/geoserver/rest/"
+                                "workspaces/cite.json"
+                            ),
+                        }
+                    ]
+                }
+            }
+        )
+        routes["/geoserver/rest/workspaces/cite/styles"] = _json_route(
+            {
+                "styles": {
+                    "style": [
+                        {
+                            "name": "workspace_only",
+                            "href": (
+                                "http://example.org/geoserver/rest/"
+                                "workspaces/cite/styles/"
+                                "workspace_only.json"
+                            ),
+                        }
+                    ]
+                }
+            }
+        )
+        routes[
+            "/geoserver/rest/workspaces/cite/styles/workspace_only.json"
+        ] = _json_route(
+            {
+                "style": {
+                    "name": "workspace_only",
+                    "workspace": "cite",
+                    "format": "sld",
+                    "languageVersion": {"version": "1.1.0"},
+                    "filename": "workspace_only.sld",
+                }
+            }
+        )
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_styles()
+
+        self.assertEqual(catalog.total, 1)
+        self.assertEqual(catalog.warnings, [])
+        style = catalog.styles[0]
+        self.assertEqual(style.name, "workspace_only")
+        self.assertEqual(style.workspace, "cite")
+        self.assertEqual(style.language_version, "1.1.0")
+        self.assertEqual(style.filename, "workspace_only.sld")
+        self.assertIn(
+            "/geoserver/rest/workspaces/cite/styles.json", server.requests
+        )
+        self.assertIn(
+            "/geoserver/rest/workspaces/cite/styles", server.requests
+        )
+
+    def test_fetch_styles_keeps_global_and_workspace_with_same_name(self):
+        routes = self._routes()
+        routes["/geoserver/rest/workspaces.json"] = _json_route(
+            {
+                "workspaces": {
+                    "workspace": [
+                        {
+                            "name": "cite",
+                            "href": (
+                                "http://example.org/geoserver/rest/"
+                                "workspaces/cite.json"
+                            ),
+                        }
+                    ]
+                }
+            }
+        )
+        routes["/geoserver/rest/styles.json"] = _json_route(
+            {
+                "styles": {
+                    "style": [
+                        {
+                            "name": "shared",
+                            "href": (
+                                "http://example.org/geoserver/rest/"
+                                "styles/shared.json"
+                            ),
+                        }
+                    ]
+                }
+            }
+        )
+        routes["/geoserver/rest/styles/shared.json"] = _json_route(
+            {"style": {"name": "shared", "format": "sld"}}
+        )
+        routes["/geoserver/rest/workspaces/cite/styles.json"] = _json_route(
+            {
+                "styles": {
+                    "style": [
+                        {
+                            "name": "shared",
+                            "href": (
+                                "http://example.org/geoserver/rest/"
+                                "workspaces/cite/styles/shared.json"
+                            ),
+                        }
+                    ]
+                }
+            }
+        )
+        routes[
+            "/geoserver/rest/workspaces/cite/styles/shared.json"
+        ] = _json_route(
+            {
+                "style": {
+                    "name": "shared",
+                    "workspace": {"name": "cite"},
+                    "format": "sld",
+                    "filename": "workspace_shared.sld",
+                }
+            }
+        )
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_styles()
+
+        self.assertEqual(catalog.total, 2)
+        self.assertEqual(
+            [(style.name, style.workspace) for style in catalog.styles],
+            [("shared", ""), ("shared", "cite")],
+        )
+        self.assertEqual(catalog.styles[0].filename, "")
+        self.assertEqual(catalog.styles[1].filename, "workspace_shared.sld")
+        self.assertEqual(catalog.warnings, [])
+
+    def test_fetch_styles_uses_workspace_styles_when_global_list_fails(self):
+        routes = self._routes()
+        routes["/geoserver/rest/styles.json"] = (
+            500,
+            "internal error",
+            "text/plain",
+        )
+        routes["/geoserver/rest/workspaces.json"] = _json_route(
+            {
+                "workspaces": {
+                    "workspace": [
+                        {
+                            "name": "cite",
+                            "href": (
+                                "http://example.org/geoserver/rest/"
+                                "workspaces/cite.json"
+                            ),
+                        }
+                    ]
+                }
+            }
+        )
+        routes["/geoserver/rest/workspaces/cite/styles.json"] = _json_route(
+            {
+                "styles": {
+                    "style": [
+                        {
+                            "name": "only_workspace",
+                            "href": (
+                                "http://example.org/geoserver/rest/"
+                                "workspaces/cite/styles/"
+                                "only_workspace.json"
+                            ),
+                        }
+                    ]
+                }
+            }
+        )
+        routes[
+            "/geoserver/rest/workspaces/cite/styles/only_workspace.json"
+        ] = _json_route(
+            {
+                "style": {
+                    "name": "only_workspace",
+                    "workspace": "cite",
+                    "format": "sld",
+                }
+            }
+        )
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_styles()
+
+        self.assertEqual(catalog.total, 1)
+        style = catalog.styles[0]
+        self.assertEqual(style.name, "only_workspace")
+        self.assertEqual(style.workspace, "cite")
+        self.assertEqual(style.format, "sld")
+        self.assertTrue(
+            any("глобальные стили" in warning for warning in catalog.warnings),
+            catalog.warnings,
+        )
+        self.assertTrue(
+            any("HTTP 500" in warning for warning in catalog.warnings),
+            catalog.warnings,
+        )
+
+    def test_fetch_styles_missing_all_lists_raises_response_error(self):
+        server = self._start({})
+
+        with self.assertRaises(GeoServerResponseError):
+            GeoServerClient(server.url).fetch_styles()
 
     def test_wrong_password_raises_auth_error(self):
         server = self._start({}, login="admin", password="another")

@@ -421,15 +421,25 @@ class GeoServerClient:
 
         Список глобальных стилей берётся из ``/rest/styles.json``. Дополнительно
         запрашиваются стили рабочих областей
-        (``/rest/workspaces/{ws}/styles.json``); если рабочая область не
-        поддерживает стили или недоступна, она пропускается без ошибки.
+        (``/rest/workspaces/{ws}/styles.json``, при необходимости без ``.json``);
+        если рабочая область не поддерживает стили или недоступна, она
+        пропускается без ошибки. Если общий список глобальных стилей недоступен,
+        но workspace-стили получить удалось, они всё равно попадут в каталог с
+        предупреждением.
+
         Подробности (формат, версия SLD, файл, дата изменения) собираются
         параллельно для первых ``limit`` стилей; при ``limit <= 0``
         ограничение отключается. Ошибка подробностей не убирает стиль из
         списка — она сохраняется в :attr:`StyleInfo.error`.
         """
 
-        payload = self._get_json("styles.json")
+        global_error: Optional[GeoServerError] = None
+        try:
+            payload = self._get_json("styles.json")
+        except GeoServerError as error:
+            global_error = error
+            payload = {}
+
         rows: List[Tuple[str, str, str]] = []
         seen: Set[Tuple[str, str]] = set()
 
@@ -448,26 +458,37 @@ class GeoServerClient:
             workspaces_payload = self._get_json("workspaces.json")
         except GeoServerError:
             workspaces_payload = None
-        workspace_names = (
-            _names_from(workspaces_payload, "workspaces", "workspace")
+        workspace_entries = (
+            _workspace_list_items(workspaces_payload)
             if isinstance(workspaces_payload, dict)
             else []
         )
-        if workspace_names:
-            workers = min(STYLE_DETAIL_WORKERS, len(workspace_names))
+        if workspace_entries:
+            workers = min(STYLE_DETAIL_WORKERS, len(workspace_entries))
             with ThreadPoolExecutor(max_workers=workers) as executor:
-                workspace_results = list(
-                    executor.map(
-                        self._fetch_workspace_styles, workspace_names
+                futures = [
+                    executor.submit(
+                        self._fetch_workspace_styles, workspace, href
                     )
-                )
+                    for workspace, href in workspace_entries
+                ]
+                workspace_results = [future.result() for future in futures]
             for workspace, items in workspace_results:
                 add_items(items, workspace)
 
         rows.sort(key=lambda row: (row[0].casefold(), row[1].casefold()))
-        catalog = StyleCatalog(total=len(rows))
         if not rows:
-            return catalog
+            if global_error is not None:
+                raise global_error
+            return StyleCatalog(total=0)
+
+        catalog = StyleCatalog(total=len(rows))
+        if global_error is not None:
+            catalog.warnings.append(
+                "Не удалось получить глобальные стили: {}".format(
+                    global_error
+                )
+            )
 
         selected = rows[:limit] if limit > 0 else rows
         workers = min(STYLE_DETAIL_WORKERS, len(selected))
@@ -494,16 +515,26 @@ class GeoServerClient:
         return catalog
 
     def _fetch_workspace_styles(
-        self, workspace: str
+        self, workspace: str, workspace_href: str = ""
     ) -> Tuple[str, List[Tuple[str, str]]]:
-        """Список стилей рабочей области; ошибки пропускаются."""
+        """Список стилей рабочей области; ошибки пропускаются.
 
+        Основной путь строится по ссылке рабочей области из
+        ``/rest/workspaces.json``. Если сервер не поддерживает вариант с
+        ``.json``, запрашивается путь без расширения (GeoServer REST допускает
+        оба варианта).
+        """
+
+        path = _workspace_styles_path(workspace, workspace_href)
         try:
-            payload = self._get_json(
-                "workspaces/{}/styles.json".format(
-                    quote(workspace, safe="")
-                )
-            )
+            payload = self._get_json(path)
+        except GeoServerResponseError:
+            if not path.endswith(".json"):
+                return workspace, []
+            try:
+                payload = self._get_json(path[:-len(".json")])
+            except GeoServerError:
+                return workspace, []
         except GeoServerError:
             return workspace, []
         return workspace, _style_list_items(payload)
@@ -789,6 +820,43 @@ def _layer_type_label(value: Any) -> str:
     if not text:
         return ""
     return _TYPE_LABELS.get(text.upper(), text)
+
+
+def _workspace_list_items(payload: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """Разобрать ``workspaces.workspace`` в пары имя и href."""
+
+    container = payload.get("workspaces")
+    if not isinstance(container, dict):
+        return []
+    entries: List[Tuple[str, str]] = []
+    seen: Set[str] = set()
+    for item in _as_list(container.get("workspace")):
+        if isinstance(item, str):
+            name = item.strip()
+            href = ""
+        elif isinstance(item, dict):
+            name = _as_text(
+                item.get("name") or item.get("Name") or item.get("@name")
+            ).strip()
+            href = _as_text(item.get("href"))
+        else:
+            continue
+        if name and name not in seen:
+            seen.add(name)
+            entries.append((name, href))
+    return sorted(entries, key=lambda entry: entry[0].casefold())
+
+
+def _workspace_styles_path(workspace: str, workspace_href: str = "") -> str:
+    """Путь к списку стилей рабочей области (обычно с ``.json``)."""
+
+    path = _relative_rest_path(workspace_href)
+    if path:
+        base = path.rstrip("/")
+        if base.endswith(".json"):
+            base = base[: -len(".json")]
+        return base + "/styles.json"
+    return "workspaces/{}/styles.json".format(quote(workspace, safe=""))
 
 
 def _style_list_items(payload: Dict[str, Any]) -> List[Tuple[str, str]]:

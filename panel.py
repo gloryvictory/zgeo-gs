@@ -157,7 +157,7 @@ class ZGeoGsPanel(QDockWidget):
         version = read_plugin_version()
         title = "ZGeo-GS — GeoServer"
         if version:
-            title = "ZGeo-GS {} — GeoServer".format(version)
+            title = "ZGeo-GS — GeoServer {}".format(version)
         super().__init__(title, parent)
         self.iface = iface
         self._settings = QSettings()

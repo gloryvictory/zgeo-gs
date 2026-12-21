@@ -5,7 +5,7 @@
 ## Возможности
 
 - Номер версии плагина отображается в заголовке панели ZGeo-GS,
-  например: `ZGeo-GS 0.13.0 — GeoServer`.
+  например: `ZGeo-GS — GeoServer 0.13.1` (версия — последней в строке).
 - Вкладка **«Соединение»**:
   - имя сервера GeoServer (полный URL, включая контекст);
   - логин, по умолчанию `admin`;
@@ -304,8 +304,8 @@ python .\zgeo-gs\scripts\build_zip.py
 3. Создайте и отправьте тег:
 
    ```powershell
-   git tag -a v0.13.0 -m "ZGeo-GS 0.13.0"
-   git push origin v0.13.0
+   git tag -a v0.13.1 -m "ZGeo-GS 0.13.1"
+   git push origin v0.13.1
    ```
 
 Workflow проверит, что тег совпадает с версией в `metadata.txt`, запустит

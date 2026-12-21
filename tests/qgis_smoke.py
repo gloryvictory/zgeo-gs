@@ -102,7 +102,7 @@ settings.setValue("zgeogs/login", "admin")
 plugin_version = read_plugin_version()
 assert plugin_version, "версия плагина не прочитана из metadata.txt"
 panel = ZGeoGsPanel(FakeIface(window), window)
-assert panel.windowTitle() == "ZGeo-GS {} — GeoServer".format(
+assert panel.windowTitle() == "ZGeo-GS — GeoServer {}".format(
     plugin_version
 ), panel.windowTitle()
 assert panel._tabs.count() == 5
@@ -632,9 +632,10 @@ else:
     settings.setValue("zgeogs/login", old_login)
 
 # Версия плагина отображается в заголовке панели, а не главного окна QGIS
-assert panel.windowTitle() == "ZGeo-GS {} — GeoServer".format(
+assert panel.windowTitle() == "ZGeo-GS — GeoServer {}".format(
     plugin_version
 ), panel.windowTitle()
+assert panel.windowTitle().endswith(plugin_version), panel.windowTitle()
 title_window = QMainWindow()
 title_window.setWindowTitle("QGIS — тест")
 title_plugin = ZGeoGsPlugin(FakeIface(title_window))

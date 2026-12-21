@@ -55,6 +55,7 @@ from zgeo_gs.layer_add import (  # noqa: E402
     create_ows_layer,
 )
 from zgeo_gs.layers_tab import LayersTab  # noqa: E402
+from zgeo_gs.plugin import ZGeoGsPlugin, read_plugin_version  # noqa: E402
 from zgeo_gs.status_indicator import StatusIndicator  # noqa: E402
 from zgeo_gs.wmts import WmtsLayerSettings  # noqa: E402
 
@@ -65,6 +66,12 @@ class FakeIface:
 
     def mainWindow(self):
         return self._window
+
+    def addPluginToMenu(self, _menu, _action):
+        pass
+
+    def removePluginMenu(self, _menu, _action):
+        pass
 
 
 window = QMainWindow()
@@ -554,6 +561,41 @@ if old_login is None:
     settings.remove("zgeogs/login")
 else:
     settings.setValue("zgeogs/login", old_login)
+
+# Версия плагина в заголовке главного окна QGIS
+plugin_version = read_plugin_version()
+assert plugin_version, "версия плагина не прочитана из metadata.txt"
+title_window = QMainWindow()
+title_window.setWindowTitle("QGIS — тест")
+title_plugin = ZGeoGsPlugin(FakeIface(title_window))
+title_plugin.initGui()
+expected_suffix = "[ZGeo-GS {}]".format(plugin_version)
+assert title_window.windowTitle() == "QGIS — тест " + expected_suffix, (
+    title_window.windowTitle()
+)
+title_window.setWindowTitle("Проект — QGIS")
+app.processEvents()
+assert title_window.windowTitle() == "Проект — QGIS " + expected_suffix, (
+    title_window.windowTitle()
+)
+title_window.setWindowTitle("")
+assert (
+    title_window.windowTitle()
+    == "ZGeo-GS {}".format(plugin_version)
+), title_window.windowTitle()
+title_window.setWindowTitle("Проект — QGIS")
+app.processEvents()
+title_plugin.unload()
+assert title_window.windowTitle() == "Проект — QGIS", (
+    title_window.windowTitle()
+)
+title_plugin.unload()
+assert title_window.windowTitle() == "Проект — QGIS", (
+    title_window.windowTitle()
+)
+title_window.close()
+title_window.deleteLater()
+app.processEvents()
 
 app.exitQgis()
 print("ZGeo-GS QGIS smoke test: OK", flush=True)

@@ -848,8 +848,17 @@ class GeoServerClientTest(unittest.TestCase):
         catalog = GeoServerClient(server.url).fetch_workspaces(limit=1)
 
         self.assertEqual(catalog.total, 2)
-        self.assertEqual(len(catalog.workspaces), 1)
-        self.assertEqual(catalog.workspaces[0].name, "cite")
+        self.assertEqual(len(catalog.workspaces), 2)
+        cite, topp = catalog.workspaces
+        self.assertEqual(cite.name, "cite")
+        self.assertIs(cite.isolated, True)
+        self.assertEqual(cite.data_stores, ["buildings", "roads"])
+        self.assertEqual(topp.name, "topp")
+        self.assertIsNone(topp.isolated)
+        self.assertEqual(topp.isolated_text, "—")
+        self.assertEqual(topp.created, "")
+        self.assertEqual(topp.data_stores, [])
+        self.assertEqual(topp.error, "")
         self.assertIn(
             "Подробности получены для первых 1 из 2 рабочих областей",
             catalog.warnings[0],

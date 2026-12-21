@@ -36,6 +36,16 @@ class SuggestedFilenameTest(unittest.TestCase):
     def test_does_not_double_dot(self):
         self.assertTrue(suggested_filename(".html").endswith(".html"))
 
+    def test_custom_prefix_for_styles(self):
+        self.assertRegex(
+            suggested_filename("xlsx", "styles"),
+            r"^geoserver-styles-\d{8}-\d{6}\.xlsx$",
+        )
+        self.assertRegex(
+            suggested_filename(".html", "styles"),
+            r"^geoserver-styles-\d{8}-\d{6}\.html$",
+        )
+
 
 class XlsxExportTest(unittest.TestCase):
     def test_writes_valid_workbook(self):
@@ -71,6 +81,22 @@ class XlsxExportTest(unittest.TestCase):
                 self.assertIn("&lt;b&gt;&amp;", sheet)
                 self.assertIn("<autoFilter", sheet)
 
+    def test_writes_styles_workbook(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "styles.xlsx"
+            headers = ["Стиль", "Рабочая область", "Формат"]
+            rows = [["burg", "—", "sld"], ["roads", "cite", "sld"]]
+            write_xlsx(path, headers, rows, sheet_name="Стили")
+
+            with zipfile.ZipFile(path) as archive:
+                workbook = archive.read("xl/workbook.xml").decode("utf-8")
+                sheet = archive.read("xl/worksheets/sheet1.xml").decode(
+                    "utf-8"
+                )
+            self.assertIn('name="Стили"', workbook)
+            self.assertIn("roads", sheet)
+            self.assertIn("cite", sheet)
+
 
 class HtmlExportTest(unittest.TestCase):
     def test_writes_standalone_page(self):
@@ -93,6 +119,18 @@ class HtmlExportTest(unittest.TestCase):
             write_html(path, HEADERS, ROWS, title="<Слои>")
             text = path.read_text(encoding="utf-8")
             self.assertIn("&lt;Слои&gt;", text)
+
+    def test_writes_styles_page(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "styles.html"
+            headers = ["Стиль", "Рабочая область", "Формат"]
+            rows = [["burg", "—", "sld"], ["roads", "cite", "sld"]]
+            write_html(path, headers, rows, title="Стили GeoServer")
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("Стили GeoServer", text)
+            self.assertIn("<th>Рабочая область</th>", text)
+            self.assertIn("roads", text)
+            self.assertIn("строк: 2", text)
 
 
 if __name__ == "__main__":

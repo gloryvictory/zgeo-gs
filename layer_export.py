@@ -1,4 +1,4 @@
-"""Экспорт таблицы слоёв в Excel и HTML без внешних зависимостей.
+"""Экспорт таблиц слоёв и стилей в Excel и HTML без внешних зависимостей.
 
 Модуль не зависит от QGIS: его можно тестировать обычным интерпретатором.
 Файл ``.xlsx`` собирается вручную из XML-частей внутри ZIP-контейнера, а HTML
@@ -62,11 +62,18 @@ _STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </styleSheet>"""
 
 
-def suggested_filename(extension: str) -> str:
-    """Имя файла экспорта с отметкой времени."""
+def suggested_filename(extension: str, prefix: str = "layers") -> str:
+    """Имя файла экспорта с отметкой времени.
+
+    ``prefix`` задаёт часть имени после ``geoserver-`` (``layers`` для слоёв,
+    ``styles`` для стилей).
+    """
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    return "geoserver-layers-{}.{}".format(stamp, extension.lstrip("."))
+    clean_prefix = prefix.strip("-") or "layers"
+    return "geoserver-{}-{}.{}".format(
+        clean_prefix, stamp, extension.lstrip(".")
+    )
 
 
 def _xml_text(value: object) -> str:

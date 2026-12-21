@@ -278,12 +278,19 @@ assert styles_headers == [
 ], styles_headers
 assert styles_tab.table.rowCount() == 0
 assert styles_tab.status_label.text() == "Стили не загружены."
+assert styles_tab.export_button.text() == "Экспорт"
+assert [
+    action.text()
+    for action in styles_tab.export_button.menu().actions()
+] == ["Excel", "HTML"]
 
 styles_tab.set_loading(True)
 assert not styles_tab.refresh_button.isEnabled()
+assert not styles_tab.export_button.isEnabled()
 assert styles_tab.status_label.text() == "Загрузка стилей…"
 styles_tab.set_loading(False)
 assert styles_tab.refresh_button.isEnabled()
+assert styles_tab.export_button.isEnabled()
 
 styles_tab.set_styles(
     [
@@ -339,6 +346,10 @@ assert len(visible) == 1, visible
 assert "показано: 1" in styles_tab.status_label.text(), (
     styles_tab.status_label.text()
 )
+export_headers, export_rows = styles_tab._table_data()
+assert export_headers == styles_headers, export_headers
+assert len(export_rows) == 1, export_rows
+assert export_rows[0][:4] == ["roads", "cite", "sld", "1.1.0"], export_rows
 styles_tab._on_find_clicked()
 assert styles_tab.table.currentRow() == visible[0]
 styles_tab.search_edit.clear()
@@ -346,6 +357,7 @@ assert not any(
     styles_tab.table.isRowHidden(row)
     for row in range(styles_tab.table.rowCount())
 )
+assert len(styles_tab._table_data()[1]) == 3
 
 style_refresh_events = []
 styles_tab.refresh_requested.connect(

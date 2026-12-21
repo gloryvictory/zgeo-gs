@@ -30,6 +30,11 @@ DEFAULT_TIMEOUT = 10.0
 MAX_LAYER_DETAILS = 200
 LAYER_DETAIL_WORKERS = 8
 
+# Сколько стилей обогащать подробностями за один запрос и сколько запросов
+# выполнять параллельно (аналогично слоям).
+MAX_STYLE_DETAILS = 300
+STYLE_DETAIL_WORKERS = 8
+
 
 class GeoServerError(Exception):
     """Базовая ошибка взаимодействия с GeoServer."""
@@ -125,6 +130,34 @@ class LayerCatalog:
     """Результат загрузки слоёв через REST API."""
 
     layers: List[LayerInfo] = field(default_factory=list)
+    total: int = 0
+    warnings: List[str] = field(default_factory=list)
+
+
+@dataclass
+class StyleInfo:
+    """Сведения об одном стиле GeoServer."""
+
+    name: str
+    workspace: str = ""
+    format: str = ""
+    language_version: str = ""
+    filename: str = ""
+    modified: str = ""
+    error: str = ""
+
+    @property
+    def workspace_text(self) -> str:
+        """Рабочая область стиля или «—» для глобального стиля."""
+
+        return self.workspace or "—"
+
+
+@dataclass
+class StyleCatalog:
+    """Результат загрузки стилей через REST API."""
+
+    styles: List[StyleInfo] = field(default_factory=list)
     total: int = 0
     warnings: List[str] = field(default_factory=list)
 
@@ -383,6 +416,124 @@ class GeoServerClient:
         payload = self._get_json("fonts.json")
         return _parse_fonts(payload)
 
+    def fetch_styles(self, limit: int = MAX_STYLE_DETAILS) -> StyleCatalog:
+        """Загрузить стили GeoServer и подробности о каждом.
+
+        Список глобальных стилей берётся из ``/rest/styles.json``. Дополнительно
+        запрашиваются стили рабочих областей
+        (``/rest/workspaces/{ws}/styles.json``); если рабочая область не
+        поддерживает стили или недоступна, она пропускается без ошибки.
+        Подробности (формат, версия SLD, файл, дата изменения) собираются
+        параллельно для первых ``limit`` стилей; при ``limit <= 0``
+        ограничение отключается. Ошибка подробностей не убирает стиль из
+        списка — она сохраняется в :attr:`StyleInfo.error`.
+        """
+
+        payload = self._get_json("styles.json")
+        rows: List[Tuple[str, str, str]] = []
+        seen: Set[Tuple[str, str]] = set()
+
+        def add_items(items: List[Tuple[str, str]], workspace: str) -> None:
+            for name, href in items:
+                key = (name, workspace)
+                if key in seen:
+                    continue
+                seen.add(key)
+                rows.append((name, workspace, href))
+
+        add_items(_style_list_items(payload), "")
+
+        # Стили рабочих областей — необязательная часть каталога.
+        try:
+            workspaces_payload = self._get_json("workspaces.json")
+        except GeoServerError:
+            workspaces_payload = None
+        workspace_names = (
+            _names_from(workspaces_payload, "workspaces", "workspace")
+            if isinstance(workspaces_payload, dict)
+            else []
+        )
+        if workspace_names:
+            workers = min(STYLE_DETAIL_WORKERS, len(workspace_names))
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                workspace_results = list(
+                    executor.map(
+                        self._fetch_workspace_styles, workspace_names
+                    )
+                )
+            for workspace, items in workspace_results:
+                add_items(items, workspace)
+
+        rows.sort(key=lambda row: (row[0].casefold(), row[1].casefold()))
+        catalog = StyleCatalog(total=len(rows))
+        if not rows:
+            return catalog
+
+        selected = rows[:limit] if limit > 0 else rows
+        workers = min(STYLE_DETAIL_WORKERS, len(selected))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            catalog.styles = list(executor.map(self._fetch_style, selected))
+        if len(selected) < len(rows):
+            catalog.styles.extend(
+                StyleInfo(name=name, workspace=workspace)
+                for name, workspace, _href in rows[len(selected):]
+            )
+            catalog.warnings.append(
+                "Подробности получены для первых {} из {} стилей.".format(
+                    len(selected), len(rows)
+                )
+            )
+
+        failed = sum(1 for style in catalog.styles if style.error)
+        if failed:
+            catalog.warnings.append(
+                "Не удалось получить подробности для {} стилей.".format(
+                    failed
+                )
+            )
+        return catalog
+
+    def _fetch_workspace_styles(
+        self, workspace: str
+    ) -> Tuple[str, List[Tuple[str, str]]]:
+        """Список стилей рабочей области; ошибки пропускаются."""
+
+        try:
+            payload = self._get_json(
+                "workspaces/{}/styles.json".format(
+                    quote(workspace, safe="")
+                )
+            )
+        except GeoServerError:
+            return workspace, []
+        return workspace, _style_list_items(payload)
+
+    def _fetch_style(self, row: Tuple[str, str, str]) -> StyleInfo:
+        """Запросить подробности одного стиля (ошибка остаётся в строке)."""
+
+        name, workspace, href = row
+        info = StyleInfo(name=name, workspace=workspace)
+        path = _relative_rest_path(href)
+        if not path:
+            if workspace:
+                path = "workspaces/{}/styles/{}.json".format(
+                    quote(workspace, safe=""), quote(name, safe="")
+                )
+            else:
+                path = "styles/{}.json".format(quote(name, safe=""))
+        try:
+            payload = self._get_json(path)
+        except GeoServerError as error:
+            info.error = str(error)
+            return info
+
+        style = payload.get("style")
+        if not isinstance(style, dict):
+            info.error = "Неожиданный формат описания стиля."
+            return info
+        _apply_style_details(info, style)
+        return info
+
     def fetch_layers(self, limit: int = MAX_LAYER_DETAILS) -> LayerCatalog:
         """Загрузить слои и подробности о каждом.
 
@@ -638,6 +789,52 @@ def _layer_type_label(value: Any) -> str:
     if not text:
         return ""
     return _TYPE_LABELS.get(text.upper(), text)
+
+
+def _style_list_items(payload: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """Разобрать ``styles.style`` из ответа GeoServer в пары имя и href."""
+
+    container = payload.get("styles")
+    if not isinstance(container, dict):
+        return []
+    items: List[Tuple[str, str]] = []
+    for item in _as_list(container.get("style")):
+        if isinstance(item, str):
+            name = item.strip()
+            href = ""
+        elif isinstance(item, dict):
+            name = _as_text(item.get("name")).strip()
+            href = _as_text(item.get("href"))
+        else:
+            continue
+        if name:
+            items.append((name, href))
+    return items
+
+
+def _apply_style_details(info: StyleInfo, style: Dict[str, Any]) -> None:
+    """Заполнить сведения о стиле из ответа ``style.json``."""
+
+    name = _as_text(style.get("name")).strip()
+    if name:
+        info.name = name
+
+    workspace = style.get("workspace")
+    if isinstance(workspace, dict):
+        workspace_name = _as_text(workspace.get("name")).strip()
+    else:
+        workspace_name = _as_text(workspace).strip()
+    if workspace_name:
+        info.workspace = workspace_name
+
+    info.format = _as_text(style.get("format")).strip()
+    info.filename = _as_text(style.get("filename")).strip()
+    info.modified = _as_text(style.get("dateModified")).strip()
+
+    language = style.get("languageVersion")
+    if isinstance(language, dict):
+        language = language.get("version") or language.get("$")
+    info.language_version = _as_text(language).strip()
 
 
 def _parse_fonts(payload: Dict[str, Any]) -> List[str]:

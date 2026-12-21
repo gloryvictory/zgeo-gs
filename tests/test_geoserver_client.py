@@ -671,6 +671,278 @@ class GeoServerClientTest(unittest.TestCase):
         with self.assertRaises(GeoServerResponseError):
             GeoServerClient(server.url).fetch_fonts()
 
+    def test_fetch_styles(self):
+        routes = self._routes()
+        routes["/geoserver/rest/styles.json"] = _json_route(
+            {
+                "styles": {
+                    "style": [
+                        {
+                            "name": "line",
+                            "href": (
+                                "http://example.org/geoserver/rest/"
+                                "styles/line.json"
+                            ),
+                        },
+                        {
+                            "name": "burg",
+                            "href": (
+                                "http://example.org/geoserver/rest/"
+                                "styles/burg.json"
+                            ),
+                        },
+                    ]
+                }
+            }
+        )
+        routes["/geoserver/rest/styles/burg.json"] = _json_route(
+            {
+                "style": {
+                    "name": "burg",
+                    "format": "sld",
+                    "languageVersion": {"version": "1.0.0"},
+                    "filename": "burg.sld",
+                    "dateModified": "2024-03-01 12:00:00.000 UTC",
+                }
+            }
+        )
+        routes["/geoserver/rest/styles/line.json"] = _json_route(
+            {
+                "style": {
+                    "name": "line",
+                    "format": "sld",
+                    "languageVersion": {"version": "1.1.0"},
+                    "filename": "line.sld",
+                }
+            }
+        )
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_styles()
+
+        self.assertEqual(catalog.total, 2)
+        self.assertEqual(
+            [style.name for style in catalog.styles], ["burg", "line"]
+        )
+        burg, line = catalog.styles
+        self.assertEqual(burg.workspace, "")
+        self.assertEqual(burg.workspace_text, "—")
+        self.assertEqual(burg.format, "sld")
+        self.assertEqual(burg.language_version, "1.0.0")
+        self.assertEqual(burg.filename, "burg.sld")
+        self.assertEqual(burg.modified, "2024-03-01 12:00:00.000 UTC")
+        self.assertEqual(burg.error, "")
+        self.assertEqual(line.language_version, "1.1.0")
+        self.assertEqual(line.filename, "line.sld")
+        self.assertEqual(catalog.warnings, [])
+        self.assertIn("/geoserver/rest/styles.json", server.requests)
+        self.assertIn("/geoserver/rest/styles/burg.json", server.requests)
+
+    def test_fetch_styles_includes_workspace_styles(self):
+        routes = self._routes()
+        routes["/geoserver/rest/workspaces.json"] = _json_route(
+            {"workspaces": {"workspace": [{"name": "cite"}]}}
+        )
+        routes["/geoserver/rest/styles.json"] = _json_route(
+            {
+                "styles": {
+                    "style": [
+                        {
+                            "name": "burg",
+                            "href": (
+                                "http://example.org/geoserver/rest/"
+                                "styles/burg.json"
+                            ),
+                        }
+                    ]
+                }
+            }
+        )
+        routes["/geoserver/rest/styles/burg.json"] = _json_route(
+            {"style": {"name": "burg", "format": "sld"}}
+        )
+        routes["/geoserver/rest/workspaces/cite/styles.json"] = _json_route(
+            {
+                "styles": {
+                    "style": [
+                        {
+                            "name": "roads",
+                            "href": (
+                                "http://example.org/geoserver/rest/"
+                                "workspaces/cite/styles/roads.json"
+                            ),
+                        }
+                    ]
+                }
+            }
+        )
+        routes[
+            "/geoserver/rest/workspaces/cite/styles/roads.json"
+        ] = _json_route(
+            {
+                "style": {
+                    "name": "roads",
+                    "workspace": {"name": "cite"},
+                    "format": "sld",
+                    "languageVersion": "1.1.0",
+                    "filename": "roads.sld",
+                }
+            }
+        )
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_styles()
+
+        self.assertEqual(catalog.total, 2)
+        self.assertEqual(
+            [style.name for style in catalog.styles], ["burg", "roads"]
+        )
+        roads = catalog.styles[1]
+        self.assertEqual(roads.workspace, "cite")
+        self.assertEqual(roads.workspace_text, "cite")
+        self.assertEqual(roads.language_version, "1.1.0")
+        self.assertEqual(roads.filename, "roads.sld")
+        self.assertEqual(catalog.warnings, [])
+        self.assertIn(
+            "/geoserver/rest/workspaces/cite/styles.json", server.requests
+        )
+        self.assertIn(
+            "/geoserver/rest/workspaces/cite/styles/roads.json",
+            server.requests,
+        )
+
+    def test_fetch_styles_detail_failure_keeps_row(self):
+        routes = self._routes()
+        routes["/geoserver/rest/styles.json"] = _json_route(
+            {
+                "styles": {
+                    "style": [
+                        {
+                            "name": "burg",
+                            "href": (
+                                "http://example.org/geoserver/rest/"
+                                "styles/burg.json"
+                            ),
+                        },
+                        {
+                            "name": "line",
+                            "href": (
+                                "http://example.org/geoserver/rest/"
+                                "styles/line.json"
+                            ),
+                        },
+                    ]
+                }
+            }
+        )
+        routes["/geoserver/rest/styles/burg.json"] = _json_route(
+            {"style": {"name": "burg", "format": "sld"}}
+        )
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_styles()
+
+        self.assertEqual(catalog.total, 2)
+        self.assertEqual(len(catalog.styles), 2)
+        burg, line = catalog.styles
+        self.assertEqual(burg.format, "sld")
+        self.assertEqual(burg.error, "")
+        self.assertIn("HTTP 404", line.error)
+        self.assertTrue(
+            any(
+                "подробности для 1 стилей" in warning
+                for warning in catalog.warnings
+            ),
+            catalog.warnings,
+        )
+
+    def test_fetch_styles_limit_keeps_rows_without_details(self):
+        routes = self._routes()
+        routes["/geoserver/rest/styles.json"] = _json_route(
+            {
+                "styles": {
+                    "style": [
+                        {
+                            "name": "burg",
+                            "href": (
+                                "http://example.org/geoserver/rest/"
+                                "styles/burg.json"
+                            ),
+                        },
+                        {
+                            "name": "line",
+                            "href": (
+                                "http://example.org/geoserver/rest/"
+                                "styles/line.json"
+                            ),
+                        },
+                    ]
+                }
+            }
+        )
+        routes["/geoserver/rest/styles/burg.json"] = _json_route(
+            {"style": {"name": "burg", "format": "sld"}}
+        )
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_styles(limit=1)
+
+        self.assertEqual(catalog.total, 2)
+        self.assertEqual(
+            [style.name for style in catalog.styles], ["burg", "line"]
+        )
+        self.assertEqual(catalog.styles[0].format, "sld")
+        self.assertEqual(catalog.styles[1].format, "")
+        self.assertEqual(catalog.styles[1].error, "")
+        self.assertNotIn("/geoserver/rest/styles/line.json", server.requests)
+        self.assertTrue(
+            any(
+                "первых 1 из 2 стилей" in warning
+                for warning in catalog.warnings
+            ),
+            catalog.warnings,
+        )
+
+    def test_fetch_styles_empty_and_unavailable_workspaces(self):
+        routes = self._routes()
+        routes["/geoserver/rest/styles.json"] = _json_route({"styles": ""})
+        routes.pop("/geoserver/rest/workspaces.json")
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_styles()
+
+        self.assertEqual(catalog.total, 0)
+        self.assertEqual(catalog.styles, [])
+        self.assertEqual(catalog.warnings, [])
+
+    def test_fetch_styles_fallback_path_and_cp1251(self):
+        routes = self._routes()
+        raw = (
+            '{"styles":{"style":[{"name":"Стиль карты"}]}}'.encode("cp1251")
+        )
+        routes["/geoserver/rest/styles.json"] = (
+            200,
+            raw,
+            "application/json",
+        )
+        routes[
+            "/geoserver/rest/styles/%D0%A1%D1%82%D0%B8%D0%BB%D1%8C%20"
+            "%D0%BA%D0%B0%D1%80%D1%82%D1%8B.json"
+        ] = (200, raw, "application/json")
+        server = self._start(routes)
+        client = GeoServerClient(server.url)
+
+        catalog = client.fetch_styles()
+
+        self.assertEqual(len(catalog.styles), 1)
+        self.assertEqual(catalog.styles[0].name, "Стиль карты")
+        self.assertEqual(catalog.styles[0].format, "")
+        # Описание тоже пришло в cp1251, но без поля style — ошибка формата.
+        self.assertEqual(
+            catalog.styles[0].error,
+            "Неожиданный формат описания стиля.",
+        )
+
     def test_wrong_password_raises_auth_error(self):
         server = self._start({}, login="admin", password="another")
         client = GeoServerClient(server.url, "admin", "geoserver")

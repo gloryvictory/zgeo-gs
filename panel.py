@@ -43,6 +43,7 @@ from .geoserver_client import (
     GeoServerInfo,
     LayerCatalog,
     LayerInfo,
+    StyleCatalog,
 )
 from .layer_add import (
     KIND_LABELS,
@@ -51,6 +52,7 @@ from .layer_add import (
 )
 from .fonts_tab import FontsTab
 from .layers_tab import LayersTab
+from .styles_tab import StylesTab
 
 CONNECTED_COLOR = "#2e9e44"
 ERROR_COLOR = "#d9534f"
@@ -124,8 +126,29 @@ class FontsTask(QgsTask):
         return True
 
 
+class StylesTask(QgsTask):
+    """Фоновая загрузка стилей GeoServer и сведений о них."""
+
+    def __init__(self, client: GeoServerClient) -> None:
+        super().__init__("ZGeo-GS: загрузка стилей")
+        self.client = client
+        self.catalog: Optional[StyleCatalog] = None
+        self.error = ""
+
+    def run(self) -> bool:
+        try:
+            self.catalog = self.client.fetch_styles()
+        except GeoServerError as error:
+            self.error = str(error)
+            return False
+        except Exception as error:  # noqa: BLE001 - задача не должна падать
+            self.error = "Непредвиденная ошибка: {}".format(error)
+            return False
+        return True
+
+
 class ZGeoGsPanel(QDockWidget):
-    """Док-панель с закладками «Соединение», «Информация», «Слои» и «Шрифты»."""
+    """Док-панель с вкладками «Соединение», «Информация», «Слои», «Шрифты» и «Стили»."""
 
     connection_changed = pyqtSignal(bool, str)
 
@@ -138,12 +161,14 @@ class ZGeoGsPanel(QDockWidget):
         self._task: Optional[InfoTask] = None
         self._layers_task: Optional[LayersTask] = None
         self._fonts_task: Optional[FontsTask] = None
+        self._styles_task: Optional[StylesTask] = None
         self._pending_client: Optional[GeoServerClient] = None
         self._pending_mode = ""
         self._busy = False
         self._connected = False
         self._layers_loaded = False
         self._fonts_loaded = False
+        self._styles_loaded = False
 
         self.setObjectName("ZGeoGsPanel")
         self.setAllowedAreas(
@@ -178,6 +203,11 @@ class ZGeoGsPanel(QDockWidget):
             self._on_fonts_refresh_clicked
         )
         self._tabs.addTab(self.fonts_tab, "Шрифты")
+        self.styles_tab = StylesTab(self)
+        self.styles_tab.refresh_requested.connect(
+            self._on_styles_refresh_clicked
+        )
+        self._tabs.addTab(self.styles_tab, "Стили")
         self._tabs.currentChanged.connect(self._on_tab_changed)
         self.setWidget(self._tabs)
 
@@ -357,6 +387,9 @@ class ZGeoGsPanel(QDockWidget):
         self._stop_fonts_task()
         self._fonts_loaded = False
         self.fonts_tab.clear()
+        self._stop_styles_task()
+        self._styles_loaded = False
+        self.styles_tab.clear()
         self._update_connection_ui()
         self._set_connection_message("Не подключено", ERROR_COLOR)
         self._set_info_message("")
@@ -434,6 +467,7 @@ class ZGeoGsPanel(QDockWidget):
             self._tabs.setCurrentIndex(1)
             self._start_layers_load()
             self._start_fonts_load()
+            self._start_styles_load()
             return
 
         self._info = task.info
@@ -494,6 +528,13 @@ class ZGeoGsPanel(QDockWidget):
             and self._fonts_task is None
         ):
             self._start_fonts_load()
+        if (
+            index == 4
+            and self._connected
+            and not self._styles_loaded
+            and self._styles_task is None
+        ):
+            self._start_styles_load()
 
     def _on_layers_refresh_clicked(self) -> None:
         if not self._connected or self._client is None:
@@ -710,6 +751,102 @@ class ZGeoGsPanel(QDockWidget):
         task = self._fonts_task
         self._fonts_task = None
         self.fonts_tab.set_loading(False)
+        if task is None:
+            return
+        for signal in (task.taskCompleted, task.taskTerminated):
+            try:
+                signal.disconnect()
+            except (TypeError, RuntimeError):
+                pass
+        try:
+            task.cancel()
+        except (RuntimeError, AttributeError):
+            pass
+
+    # ------------------------------------------------------------- styles
+
+    def _on_styles_refresh_clicked(self) -> None:
+        if not self._connected or self._client is None:
+            return
+        if self._styles_task is not None:
+            return
+        self._start_styles_load()
+
+    def _start_styles_load(self) -> None:
+        client = self._client
+        if client is None or not self._connected or self._styles_task is not None:
+            return
+
+        task = StylesTask(client)
+        task.taskCompleted.connect(
+            lambda: self._on_styles_completed(task, client)
+        )
+        task.taskTerminated.connect(
+            lambda: self._on_styles_terminated(task)
+        )
+        self._styles_task = task
+        self.styles_tab.set_loading(True)
+
+        manager = QgsApplication.taskManager()
+        if manager is None:
+            self._finish_styles_task()
+            self.styles_tab.set_message(
+                "Менеджер задач QGIS недоступен.", ERROR_COLOR
+            )
+            return
+        try:
+            manager.addTask(task)
+        except (RuntimeError, TypeError) as error:
+            self._finish_styles_task()
+            self.styles_tab.set_message(
+                "Не удалось запустить запрос стилей: {}".format(error),
+                ERROR_COLOR,
+            )
+
+    def _on_styles_completed(
+        self, task: StylesTask, client: GeoServerClient
+    ) -> None:
+        if self._styles_task is not task:
+            return
+        self._finish_styles_task()
+
+        if not self._connected or self._client is not client:
+            return
+
+        catalog = task.catalog
+        if catalog is None:
+            self.styles_tab.set_message(
+                "Сервер не вернул список стилей.", ERROR_COLOR
+            )
+            return
+
+        self.styles_tab.set_styles(catalog.styles)
+        self._styles_loaded = True
+        messages = list(catalog.warnings)
+        if not catalog.styles:
+            messages.insert(0, "Стили не найдены.")
+        if messages:
+            color = ERROR_COLOR if not catalog.styles else WARNING_COLOR
+            self.styles_tab.set_message(" ".join(messages), color)
+
+    def _on_styles_terminated(self, task: StylesTask) -> None:
+        if self._styles_task is not task:
+            return
+        self._finish_styles_task()
+
+        message = task.error or "Запрос списка стилей прерван."
+        self._log_warning(message)
+        if self._connected:
+            self.styles_tab.set_message(message, ERROR_COLOR)
+
+    def _finish_styles_task(self) -> None:
+        self._styles_task = None
+        self.styles_tab.set_loading(False)
+
+    def _stop_styles_task(self) -> None:
+        task = self._styles_task
+        self._styles_task = None
+        self.styles_tab.set_loading(False)
         if task is None:
             return
         for signal in (task.taskCompleted, task.taskTerminated):
@@ -963,6 +1100,7 @@ class ZGeoGsPanel(QDockWidget):
 
         self._stop_layers_task()
         self._stop_fonts_task()
+        self._stop_styles_task()
         self._connected = False
 
         task = self._task

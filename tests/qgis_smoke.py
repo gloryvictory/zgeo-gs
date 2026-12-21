@@ -35,11 +35,17 @@ from qgis.PyQt.QtWidgets import QMainWindow, QStatusBar  # noqa: E402
 app = QgsApplication([], False)
 app.initQgis()
 
-from zgeo_gs.panel import FontsTask, ZGeoGsPanel  # noqa: E402
+from zgeo_gs.panel import (  # noqa: E402
+    FontsTask,
+    StylesTask,
+    ZGeoGsPanel,
+)
 from zgeo_gs.geoserver_client import (  # noqa: E402
     GeoServerClient,
     GeoServerError,
     LayerInfo,
+    StyleCatalog,
+    StyleInfo,
 )
 from zgeo_gs.layer_add import (  # noqa: E402
     LayerAddError,
@@ -86,11 +92,12 @@ settings.setValue("zgeogs/server", "http://localhost:8080/geoserver")
 settings.setValue("zgeogs/login", "admin")
 
 panel = ZGeoGsPanel(FakeIface(window), window)
-assert panel._tabs.count() == 4
+assert panel._tabs.count() == 5
 assert panel._tabs.tabText(0) == "Соединение"
 assert panel._tabs.tabText(1) == "Информация"
 assert panel._tabs.tabText(2) == "Слои"
 assert panel._tabs.tabText(3) == "Шрифты"
+assert panel._tabs.tabText(4) == "Стили"
 assert panel.server_edit.text() == "http://localhost:8080/geoserver"
 assert panel.login_edit.text() == "admin"
 assert panel.password_edit.text() == "geoserver"
@@ -250,6 +257,136 @@ fonts_error_task = FontsTask(
 )
 assert fonts_error_task.run() is False
 assert "нет доступа" in fonts_error_task.error
+
+# Вкладка «Стили»
+styles_tab = panel.styles_tab
+assert styles_tab.refresh_button.text() == "Обновить"
+assert styles_tab.find_button.text() == "Найти"
+assert styles_tab.search_edit.placeholderText() == "Быстрый поиск по стилям…"
+assert styles_tab.table.columnCount() == 6
+styles_headers = [
+    styles_tab.table.horizontalHeaderItem(column).text()
+    for column in range(styles_tab.table.columnCount())
+]
+assert styles_headers == [
+    "Стиль",
+    "Рабочая область",
+    "Формат",
+    "Версия SLD",
+    "Файл",
+    "Изменён",
+], styles_headers
+assert styles_tab.table.rowCount() == 0
+assert styles_tab.status_label.text() == "Стили не загружены."
+
+styles_tab.set_loading(True)
+assert not styles_tab.refresh_button.isEnabled()
+assert styles_tab.status_label.text() == "Загрузка стилей…"
+styles_tab.set_loading(False)
+assert styles_tab.refresh_button.isEnabled()
+
+styles_tab.set_styles(
+    [
+        StyleInfo(
+            name="burg",
+            format="sld",
+            language_version="1.0.0",
+            filename="burg.sld",
+            modified="2024-03-01 12:00:00.000 UTC",
+        ),
+        StyleInfo(
+            name="roads",
+            workspace="cite",
+            format="sld",
+            language_version="1.1.0",
+            filename="roads.sld",
+        ),
+        StyleInfo(name="broken", error="HTTP 500"),
+    ]
+)
+assert styles_tab.table.rowCount() == 3
+style_rows = {
+    styles_tab.table.item(row, 0).text(): [
+        styles_tab.table.item(row, column).text()
+        for column in range(styles_tab.table.columnCount())
+    ]
+    for row in range(styles_tab.table.rowCount())
+}
+assert style_rows["burg"] == [
+    "burg",
+    "—",
+    "sld",
+    "1.0.0",
+    "burg.sld",
+    "2024-03-01 12:00:00.000 UTC",
+], style_rows["burg"]
+assert style_rows["roads"][:4] == ["roads", "cite", "sld", "1.1.0"]
+assert "Стилей: 3" in styles_tab.status_label.text()
+broken_row = next(
+    row
+    for row in range(styles_tab.table.rowCount())
+    if styles_tab.table.item(row, 0).text() == "broken"
+)
+assert styles_tab.table.item(broken_row, 0).toolTip() == "HTTP 500"
+
+styles_tab.search_edit.setText("roads")
+visible = [
+    row
+    for row in range(styles_tab.table.rowCount())
+    if not styles_tab.table.isRowHidden(row)
+]
+assert len(visible) == 1, visible
+assert "показано: 1" in styles_tab.status_label.text(), (
+    styles_tab.status_label.text()
+)
+styles_tab._on_find_clicked()
+assert styles_tab.table.currentRow() == visible[0]
+styles_tab.search_edit.clear()
+assert not any(
+    styles_tab.table.isRowHidden(row)
+    for row in range(styles_tab.table.rowCount())
+)
+
+style_refresh_events = []
+styles_tab.refresh_requested.connect(
+    lambda: style_refresh_events.append(True)
+)
+styles_tab.refresh_button.click()
+assert style_refresh_events == [True], style_refresh_events
+
+styles_tab.set_message("Стили не найдены.", "#b8860b")
+assert "Стили не найдены." in styles_tab.status_label.text()
+styles_tab.clear()
+assert styles_tab.table.rowCount() == 0
+assert styles_tab.status_label.text() == "Стили не загружены."
+
+
+class FakeStylesClient:
+    def __init__(self, catalog=None, error=None):
+        self._catalog = catalog
+        self._error = error
+
+    def fetch_styles(self):
+        if self._error is not None:
+            raise self._error
+        return self._catalog
+
+
+styles_task = StylesTask(
+    FakeStylesClient(
+        StyleCatalog(
+            styles=[StyleInfo(name="burg", format="sld")], total=1
+        )
+    )
+)
+assert styles_task.run() is True
+assert styles_task.catalog.total == 1
+assert styles_task.catalog.styles[0].name == "burg"
+styles_error_task = StylesTask(
+    FakeStylesClient(error=GeoServerError("нет доступа к стилям"))
+)
+assert styles_error_task.run() is False
+assert "нет доступа" in styles_error_task.error
 
 # Контекстное меню «Добавить» → «Как WMS» / «Как WFS» / «Как WMTS»
 menu_tab = LayersTab(window)

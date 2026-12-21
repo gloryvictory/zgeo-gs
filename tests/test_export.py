@@ -46,6 +46,16 @@ class SuggestedFilenameTest(unittest.TestCase):
             r"^geoserver-styles-\d{8}-\d{6}\.html$",
         )
 
+    def test_custom_prefix_for_fonts(self):
+        self.assertRegex(
+            suggested_filename("xlsx", "fonts"),
+            r"^geoserver-fonts-\d{8}-\d{6}\.xlsx$",
+        )
+        self.assertRegex(
+            suggested_filename(".html", "fonts"),
+            r"^geoserver-fonts-\d{8}-\d{6}\.html$",
+        )
+
 
 class XlsxExportTest(unittest.TestCase):
     def test_writes_valid_workbook(self):
@@ -97,6 +107,23 @@ class XlsxExportTest(unittest.TestCase):
             self.assertIn("roads", sheet)
             self.assertIn("cite", sheet)
 
+    def test_writes_fonts_workbook(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fonts.xlsx"
+            headers = ["Шрифт"]
+            rows = [["Arial"], ["DejaVu Sans"], ["Times New Roman"]]
+            write_xlsx(path, headers, rows, sheet_name="Шрифты")
+
+            with zipfile.ZipFile(path) as archive:
+                workbook = archive.read("xl/workbook.xml").decode("utf-8")
+                sheet = archive.read("xl/worksheets/sheet1.xml").decode(
+                    "utf-8"
+                )
+            self.assertIn('name="Шрифты"', workbook)
+            self.assertIn("DejaVu Sans", sheet)
+            self.assertIn("Times New Roman", sheet)
+            self.assertIn("<autoFilter", sheet)
+
 
 class HtmlExportTest(unittest.TestCase):
     def test_writes_standalone_page(self):
@@ -131,6 +158,18 @@ class HtmlExportTest(unittest.TestCase):
             self.assertIn("<th>Рабочая область</th>", text)
             self.assertIn("roads", text)
             self.assertIn("строк: 2", text)
+
+    def test_writes_fonts_page(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fonts.html"
+            headers = ["Шрифт"]
+            rows = [["Arial"], ["DejaVu Sans"], ["Times New Roman"]]
+            write_html(path, headers, rows, title="Шрифты GeoServer")
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("Шрифты GeoServer", text)
+            self.assertIn("<th>Шрифт</th>", text)
+            self.assertIn("DejaVu Sans", text)
+            self.assertIn("строк: 3", text)
 
 
 if __name__ == "__main__":

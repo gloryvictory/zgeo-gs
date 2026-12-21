@@ -200,12 +200,19 @@ assert fonts_tab.table.columnCount() == 1
 assert fonts_tab.table.horizontalHeaderItem(0).text() == "Шрифт"
 assert fonts_tab.table.rowCount() == 0
 assert fonts_tab.status_label.text() == "Шрифты не загружены."
+assert fonts_tab.export_button.text() == "Экспорт"
+assert [
+    action.text()
+    for action in fonts_tab.export_button.menu().actions()
+] == ["Excel", "HTML"]
 
 fonts_tab.set_loading(True)
 assert not fonts_tab.refresh_button.isEnabled()
+assert not fonts_tab.export_button.isEnabled()
 assert fonts_tab.status_label.text() == "Загрузка шрифтов…"
 fonts_tab.set_loading(False)
 assert fonts_tab.refresh_button.isEnabled()
+assert fonts_tab.export_button.isEnabled()
 
 fonts_tab.set_fonts(["Times New Roman", "Arial", "Arial Bold"])
 assert fonts_tab.table.rowCount() == 3
@@ -220,6 +227,9 @@ assert len(visible) == 2, visible
 assert "показано: 2" in fonts_tab.status_label.text(), (
     fonts_tab.status_label.text()
 )
+font_headers, font_rows = fonts_tab._table_data()
+assert font_headers == ["Шрифт"], font_headers
+assert {row[0] for row in font_rows} == {"Arial", "Arial Bold"}, font_rows
 fonts_tab.search_edit.clear()
 assert not any(
     fonts_tab.table.isRowHidden(row)

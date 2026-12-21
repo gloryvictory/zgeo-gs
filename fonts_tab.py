@@ -7,10 +7,13 @@ from typing import List, Optional, Sequence
 from qgis.PyQt.QtCore import QTimer, Qt, pyqtSignal
 from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
+    QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
+    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -18,6 +21,9 @@ from qgis.PyQt.QtWidgets import (
     QWidget,
 )
 
+from .layer_export import suggested_filename, write_html, write_xlsx
+
+CONNECTED_COLOR = "#2e9e44"
 MUTED_COLOR = "#888888"
 
 
@@ -89,10 +95,27 @@ class FontsTab(QWidget):
         self.table.setWordWrap(False)
         layout.addWidget(self.table, 1)
 
+        bottom = QHBoxLayout()
+        bottom.setSpacing(8)
+
         self.status_label = QLabel("Шрифты не загружены.", self)
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setWordWrap(True)
-        layout.addWidget(self.status_label)
+        bottom.addWidget(self.status_label, 1)
+
+        self.export_button = QPushButton("Экспорт", self)
+        self.export_button.setToolTip(
+            "Экспортировать видимые строки таблицы шрифтов в Excel или HTML"
+        )
+        menu = QMenu(self.export_button)
+        self.export_excel_action = menu.addAction("Excel")
+        self.export_html_action = menu.addAction("HTML")
+        self.export_excel_action.triggered.connect(self._export_excel)
+        self.export_html_action.triggered.connect(self._export_html)
+        self.export_button.setMenu(menu)
+        bottom.addWidget(self.export_button)
+
+        layout.addLayout(bottom)
 
     # --------------------------------------------------------------- данные
 
@@ -112,11 +135,13 @@ class FontsTab(QWidget):
         self.table.setRowCount(0)
         self.table.setSortingEnabled(True)
         self.refresh_button.setEnabled(True)
+        self.export_button.setEnabled(True)
         self._update_status()
 
     def set_loading(self, loading: bool) -> None:
         self._loading = loading
         self.refresh_button.setEnabled(not loading)
+        self.export_button.setEnabled(not loading)
         self._update_status()
 
     def set_fonts(self, fonts: Sequence[str]) -> None:
@@ -169,10 +194,96 @@ class FontsTab(QWidget):
         self.table.clearSelection()
 
     def _visible_count(self) -> int:
-        return sum(
-            1
+        return len(self._visible_rows())
+
+    def _visible_rows(self) -> List[int]:
+        return [
+            row
             for row in range(self.table.rowCount())
             if not self.table.isRowHidden(row)
+        ]
+
+    # --------------------------------------------------------------- экспорт
+
+    def _export_excel(self) -> None:
+        self._export("xlsx")
+
+    def _export_html(self) -> None:
+        self._export("html")
+
+    def _table_data(self):
+        headers = [
+            self.table.horizontalHeaderItem(column).text()
+            for column in range(self.table.columnCount())
+        ]
+        rows = []
+        for row in self._visible_rows():
+            rows.append(
+                [
+                    (
+                        self.table.item(row, column).text()
+                        if self.table.item(row, column) is not None
+                        else ""
+                    )
+                    for column in range(self.table.columnCount())
+                ]
+            )
+        return headers, rows
+
+    def _export(self, kind: str) -> None:
+        if self._loading:
+            return
+
+        headers, rows = self._table_data()
+        if not rows:
+            QMessageBox.information(
+                self,
+                "ZGeo-GS — экспорт",
+                "В таблице нет строк для экспорта.",
+            )
+            return
+
+        if kind == "xlsx":
+            file_filter = "Excel (*.xlsx)"
+            filename = suggested_filename("xlsx", "fonts")
+            caption = "Экспорт таблицы шрифтов в Excel"
+        else:
+            file_filter = "HTML (*.html)"
+            filename = suggested_filename("html", "fonts")
+            caption = "Экспорт таблицы шрифтов в HTML"
+
+        path, _selected = QFileDialog.getSaveFileName(
+            self, caption, filename, file_filter
+        )
+        if not path:
+            return
+
+        lowered = path.lower()
+        if kind == "xlsx" and not lowered.endswith(".xlsx"):
+            path += ".xlsx"
+        elif kind == "html" and not lowered.endswith((".html", ".htm")):
+            path += ".html"
+
+        try:
+            if kind == "xlsx":
+                write_xlsx(path, headers, rows, sheet_name="Шрифты")
+            else:
+                write_html(path, headers, rows, title="Шрифты GeoServer")
+        except OSError as error:
+            QMessageBox.warning(
+                self,
+                "ZGeo-GS — экспорт",
+                "Не удалось сохранить файл:\n{}".format(error),
+            )
+            return
+
+        self.set_message(
+            "экспортировано строк: {}".format(len(rows)), CONNECTED_COLOR
+        )
+        QMessageBox.information(
+            self,
+            "ZGeo-GS — экспорт",
+            "Файл сохранён:\n{}".format(path),
         )
 
     # ------------------------------------------------------------ состояние

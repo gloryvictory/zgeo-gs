@@ -138,7 +138,7 @@ assert panel._tabs.tabText(6) == "Хранилища"
 assert panel._tabs.tabText(7) == "Группы слоёв"
 assert panel._tabs.tabText(8) == "Ресурсы"
 assert panel._tabs.tabText(9) == "Кэш GWC"
-assert panel.language_button.text() == "En/Ru"
+assert panel.language_button.text() == "En"
 assert panel.server_edit.text() == "http://localhost:8080/geoserver"
 assert panel.login_edit.text() == "admin"
 assert panel.password_edit.text() == "geoserver"
@@ -1544,6 +1544,7 @@ assert panel._tabs.tabText(6) == "Stores"
 assert panel._tabs.tabText(7) == "Layer Groups"
 assert panel._tabs.tabText(8) == "Resources"
 assert panel._tabs.tabText(9) == "GWC Cache"
+assert panel.language_button.text() == "Ru", panel.language_button.text()
 assert (
     panel.language_button.toolTip()
     == "Current language: English. Click for Russian."
@@ -1698,7 +1699,7 @@ assert panel._tabs.tabText(0) == "Соединение"
 assert panel._tabs.tabText(7) == "Группы слоёв"
 assert panel._tabs.tabText(8) == "Ресурсы"
 assert panel._tabs.tabText(9) == "Кэш GWC"
-assert panel.language_button.text() == "En/Ru"
+assert panel.language_button.text() == "En", panel.language_button.text()
 assert (
     panel.language_button.toolTip()
     == "Текущий язык: Русский. Нажмите для English."

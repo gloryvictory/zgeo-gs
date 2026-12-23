@@ -346,7 +346,7 @@ class ZGeoGsPanel(QDockWidget):
         top = QHBoxLayout()
         top.setContentsMargins(6, 6, 6, 0)
         top.addStretch(1)
-        self.language_button = QPushButton("En/Ru", container)
+        self.language_button = QPushButton("En", container)
         self.language_button.setToolTip("Переключить язык интерфейса")
         self.language_button.clicked.connect(self._on_language_toggled)
         top.addWidget(self.language_button)
@@ -541,8 +541,9 @@ class ZGeoGsPanel(QDockWidget):
                 self._tabs.setTabText(index, tr_text(title))
 
     def _update_language_button(self) -> None:
-        self.language_button.setText(tr_text("En/Ru"))
-        if get_language() == "en":
+        is_english = get_language() == "en"
+        self.language_button.setText("Ru" if is_english else "En")
+        if is_english:
             tooltip = "Текущий язык: English. Нажмите для русского."
         else:
             tooltip = "Текущий язык: Русский. Нажмите для English."

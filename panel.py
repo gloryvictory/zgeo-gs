@@ -41,21 +41,37 @@ from .geoserver_client import (
     GeoServerClient,
     GeoServerError,
     GeoServerInfo,
+    GwcCatalog,
     LayerCatalog,
+    LayerGroupCatalog,
     LayerInfo,
+    ResourceCatalog,
     StoreCatalog,
     StyleCatalog,
     WorkspaceCatalog,
+)
+from .fonts_tab import FontsTab
+from .gwc_tab import GwcTab
+from .i18n import (
+    DEFAULT_LANGUAGE,
+    get_language,
+    normalize_language,
+    set_language,
+    toggle_language,
+    tr_format,
+    tr_text,
 )
 from .layer_add import (
     KIND_LABELS,
     LayerAddError,
     add_layer_to_project,
 )
-from .fonts_tab import FontsTab
+from .layer_groups_tab import LayerGroupsTab
 from .layers_tab import LayersTab
+from .resources_tab import ResourcesTab
 from .stores_tab import StoresTab
 from .styles_tab import StylesTab
+from .ui_i18n import mark_dynamic, translate_widget_tree
 from .version import read_plugin_version
 from .workspaces_tab import WorkspacesTab
 
@@ -66,13 +82,14 @@ MUTED_COLOR = "#888888"
 
 SETTINGS_SERVER = "zgeogs/server"
 SETTINGS_LOGIN = "zgeogs/login"
+SETTINGS_LANGUAGE = "zgeogs/language"
 
 
 class InfoTask(QgsTask):
     """Фоновый запрос информации из REST API GeoServer."""
 
     def __init__(self, client: GeoServerClient) -> None:
-        super().__init__("ZGeo-GS: запрос к GeoServer")
+        super().__init__(tr_text("ZGeo-GS: запрос к GeoServer"))
         self.client = client
         self.info: Optional[GeoServerInfo] = None
         self.error = ""
@@ -93,7 +110,7 @@ class LayersTask(QgsTask):
     """Фоновая загрузка слоёв и сведений о них."""
 
     def __init__(self, client: GeoServerClient) -> None:
-        super().__init__("ZGeo-GS: загрузка слоёв")
+        super().__init__(tr_text("ZGeo-GS: загрузка слоёв"))
         self.client = client
         self.catalog: Optional[LayerCatalog] = None
         self.error = ""
@@ -114,7 +131,7 @@ class FontsTask(QgsTask):
     """Фоновая загрузка списка шрифтов GeoServer."""
 
     def __init__(self, client: GeoServerClient) -> None:
-        super().__init__("ZGeo-GS: загрузка шрифтов")
+        super().__init__(tr_text("ZGeo-GS: загрузка шрифтов"))
         self.client = client
         self.fonts: Optional[List[str]] = None
         self.error = ""
@@ -135,7 +152,7 @@ class StylesTask(QgsTask):
     """Фоновая загрузка стилей GeoServer и сведений о них."""
 
     def __init__(self, client: GeoServerClient) -> None:
-        super().__init__("ZGeo-GS: загрузка стилей")
+        super().__init__(tr_text("ZGeo-GS: загрузка стилей"))
         self.client = client
         self.catalog: Optional[StyleCatalog] = None
         self.error = ""
@@ -156,7 +173,7 @@ class WorkspacesTask(QgsTask):
     """Фоновая загрузка рабочих областей GeoServer и сведений о них."""
 
     def __init__(self, client: GeoServerClient) -> None:
-        super().__init__("ZGeo-GS: загрузка рабочих областей")
+        super().__init__(tr_text("ZGeo-GS: загрузка рабочих областей"))
         self.client = client
         self.catalog: Optional[WorkspaceCatalog] = None
         self.error = ""
@@ -177,7 +194,7 @@ class StoresTask(QgsTask):
     """Фоновая загрузка хранилищ GeoServer и сведений о них."""
 
     def __init__(self, client: GeoServerClient) -> None:
-        super().__init__("ZGeo-GS: загрузка хранилищ")
+        super().__init__(tr_text("ZGeo-GS: загрузка хранилищ"))
         self.client = client
         self.catalog: Optional[StoreCatalog] = None
         self.error = ""
@@ -194,11 +211,74 @@ class StoresTask(QgsTask):
         return True
 
 
+class LayerGroupsTask(QgsTask):
+    """Фоновая загрузка групп слоёв GeoServer и сведений о них."""
+
+    def __init__(self, client: GeoServerClient) -> None:
+        super().__init__(tr_text("ZGeo-GS: загрузка групп слоёв"))
+        self.client = client
+        self.catalog: Optional[LayerGroupCatalog] = None
+        self.error = ""
+
+    def run(self) -> bool:
+        try:
+            self.catalog = self.client.fetch_layer_groups()
+        except GeoServerError as error:
+            self.error = str(error)
+            return False
+        except Exception as error:  # noqa: BLE001 - задача не должна падать
+            self.error = "Непредвиденная ошибка: {}".format(error)
+            return False
+        return True
+
+
+class ResourcesTask(QgsTask):
+    """Фоновая загрузка ресурсов GeoServer (типов объектов и покрытий)."""
+
+    def __init__(self, client: GeoServerClient) -> None:
+        super().__init__(tr_text("ZGeo-GS: загрузка ресурсов"))
+        self.client = client
+        self.catalog: Optional[ResourceCatalog] = None
+        self.error = ""
+
+    def run(self) -> bool:
+        try:
+            self.catalog = self.client.fetch_resources()
+        except GeoServerError as error:
+            self.error = str(error)
+            return False
+        except Exception as error:  # noqa: BLE001 - задача не должна падать
+            self.error = "Непредвиденная ошибка: {}".format(error)
+            return False
+        return True
+
+
+class GwcCacheTask(QgsTask):
+    """Фоновая загрузка слоёв, gridsets и квоты GeoWebCache."""
+
+    def __init__(self, client: GeoServerClient) -> None:
+        super().__init__(tr_text("ZGeo-GS: загрузка кэша GWC"))
+        self.client = client
+        self.catalog: Optional[GwcCatalog] = None
+        self.error = ""
+
+    def run(self) -> bool:
+        try:
+            self.catalog = self.client.fetch_gwc_cache()
+        except GeoServerError as error:
+            self.error = str(error)
+            return False
+        except Exception as error:  # noqa: BLE001 - задача не должна падать
+            self.error = "Непредвиденная ошибка: {}".format(error)
+            return False
+        return True
+
+
 class ZGeoGsPanel(QDockWidget):
-    """Док-панель с вкладками «Соединение», «Информация», «Слои», «Шрифты»,
-    «Стили», «Рабочие Области» и «Хранилища»."""
+    """Док-панель с вкладками GeoServer и переключением языка En/Ru."""
 
     connection_changed = pyqtSignal(bool, str)
+    language_changed = pyqtSignal(str)
 
     def __init__(self, iface, parent=None) -> None:
         version = read_plugin_version()
@@ -208,6 +288,11 @@ class ZGeoGsPanel(QDockWidget):
         super().__init__(title, parent)
         self.iface = iface
         self._settings = QSettings()
+        set_language(
+            normalize_language(
+                self._settings.value(SETTINGS_LANGUAGE, DEFAULT_LANGUAGE)
+            )
+        )
         self._client: Optional[GeoServerClient] = None
         self._info: Optional[GeoServerInfo] = None
         self._task: Optional[InfoTask] = None
@@ -216,6 +301,9 @@ class ZGeoGsPanel(QDockWidget):
         self._styles_task: Optional[StylesTask] = None
         self._workspaces_task: Optional[WorkspacesTask] = None
         self._stores_task: Optional[StoresTask] = None
+        self._layer_groups_task: Optional[LayerGroupsTask] = None
+        self._resources_task: Optional[ResourcesTask] = None
+        self._gwc_task: Optional[GwcCacheTask] = None
         self._pending_client: Optional[GeoServerClient] = None
         self._pending_mode = ""
         self._busy = False
@@ -225,6 +313,13 @@ class ZGeoGsPanel(QDockWidget):
         self._styles_loaded = False
         self._workspaces_loaded = False
         self._stores_loaded = False
+        self._layer_groups_loaded = False
+        self._resources_loaded = False
+        self._gwc_loaded = False
+        self._connection_message = ""
+        self._connection_color = ""
+        self._info_message = ""
+        self._info_color = ""
 
         self.setObjectName("ZGeoGsPanel")
         self.setAllowedAreas(
@@ -243,7 +338,21 @@ class ZGeoGsPanel(QDockWidget):
     # ------------------------------------------------------------------ UI
 
     def _build_ui(self) -> None:
-        self._tabs = QTabWidget(self)
+        container = QWidget(self)
+        container_layout = QVBoxLayout(container)
+        container_layout.setContentsMargins(0, 0, 0, 0)
+        container_layout.setSpacing(0)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(6, 6, 6, 0)
+        top.addStretch(1)
+        self.language_button = QPushButton("En/Ru", container)
+        self.language_button.setToolTip("Переключить язык интерфейса")
+        self.language_button.clicked.connect(self._on_language_toggled)
+        top.addWidget(self.language_button)
+        container_layout.addLayout(top)
+
+        self._tabs = QTabWidget(container)
         self._tabs.addTab(self._build_connection_tab(), "Соединение")
         self._tabs.addTab(self._build_info_tab(), "Информация")
         self.layers_tab = LayersTab(self)
@@ -274,8 +383,28 @@ class ZGeoGsPanel(QDockWidget):
             self._on_stores_refresh_clicked
         )
         self._tabs.addTab(self.stores_tab, "Хранилища")
+        self.layer_groups_tab = LayerGroupsTab(self)
+        self.layer_groups_tab.refresh_requested.connect(
+            self._on_layer_groups_refresh_clicked
+        )
+        self._tabs.addTab(self.layer_groups_tab, "Группы слоёв")
+        self.resources_tab = ResourcesTab(self)
+        self.resources_tab.refresh_requested.connect(
+            self._on_resources_refresh_clicked
+        )
+        self._tabs.addTab(self.resources_tab, "Ресурсы")
+        self.gwc_tab = GwcTab(self)
+        self.gwc_tab.refresh_requested.connect(
+            self._on_gwc_refresh_clicked
+        )
+        self._tabs.addTab(self.gwc_tab, "Кэш GWC")
         self._tabs.currentChanged.connect(self._on_tab_changed)
-        self.setWidget(self._tabs)
+        container_layout.addWidget(self._tabs, 1)
+        self.setWidget(container)
+
+        translate_widget_tree(self)
+        self._update_language_button()
+        self._apply_tab_titles()
 
     def _build_connection_tab(self) -> QWidget:
         page = QWidget(self)
@@ -337,6 +466,7 @@ class ZGeoGsPanel(QDockWidget):
         self.connection_status.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
+        mark_dynamic(self.connection_status)
         layout.addWidget(self.connection_status)
 
         hint = QLabel(
@@ -381,6 +511,7 @@ class ZGeoGsPanel(QDockWidget):
         self.info_status.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
+        mark_dynamic(self.info_status)
         layout.addWidget(self.info_status)
 
         self.info_view = QTextBrowser(page)
@@ -389,6 +520,63 @@ class ZGeoGsPanel(QDockWidget):
         layout.addWidget(self.info_view, 1)
 
         return page
+
+    # ---------------------------------------------------- язык интерфейса
+
+    def _apply_tab_titles(self) -> None:
+        titles = (
+            "Соединение",
+            "Информация",
+            "Слои",
+            "Шрифты",
+            "Стили",
+            "Рабочие Области",
+            "Хранилища",
+            "Группы слоёв",
+            "Ресурсы",
+            "Кэш GWC",
+        )
+        for index, title in enumerate(titles):
+            if index < self._tabs.count():
+                self._tabs.setTabText(index, tr_text(title))
+
+    def _update_language_button(self) -> None:
+        self.language_button.setText(tr_text("En/Ru"))
+        if get_language() == "en":
+            tooltip = "Текущий язык: English. Нажмите для русского."
+        else:
+            tooltip = "Текущий язык: Русский. Нажмите для English."
+        self.language_button.setToolTip(tr_text(tooltip))
+
+    def _on_language_toggled(self) -> None:
+        language = toggle_language()
+        self._settings.setValue(SETTINGS_LANGUAGE, language)
+        self.retranslate_ui()
+        self.language_changed.emit(language)
+
+    def retranslate_ui(self) -> None:
+        """Перевести всю панель и все вкладки без перезагрузки плагина."""
+
+        translate_widget_tree(self)
+        self._apply_tab_titles()
+        self._update_language_button()
+        self._update_connection_ui()
+        self._render_connection_message()
+        self._render_info_message()
+        self._render_info(self._info)
+        for widget in (
+            self.layers_tab,
+            self.fonts_tab,
+            self.styles_tab,
+            self.workspaces_tab,
+            self.stores_tab,
+            self.layer_groups_tab,
+            self.resources_tab,
+            self.gwc_tab,
+        ):
+            retranslate = getattr(widget, "retranslate_ui", None)
+            if callable(retranslate):
+                retranslate()
 
     # ------------------------------------------------------------ settings
 
@@ -427,7 +615,7 @@ class ZGeoGsPanel(QDockWidget):
             )
         except ValueError as error:
             self._set_connection_message(str(error), ERROR_COLOR)
-            QMessageBox.warning(self, "ZGeo-GS", str(error))
+            QMessageBox.warning(self, "ZGeo-GS", tr_text(str(error)))
             return
 
         self._pending_mode = "connect"
@@ -463,6 +651,16 @@ class ZGeoGsPanel(QDockWidget):
         self._stop_stores_task()
         self._stores_loaded = False
         self.stores_tab.clear()
+        self._stop_layer_groups_task()
+        self._layer_groups_loaded = False
+        self.layer_groups_tab.clear()
+        self._stop_resources_task()
+        self._resources_loaded = False
+        self.resources_tab.clear()
+        self._stop_gwc_task()
+        self._gwc_loaded = False
+        self.gwc_tab.set_client(None)
+        self.gwc_tab.clear()
         self._update_connection_ui()
         self._set_connection_message("Не подключено", ERROR_COLOR)
         self._set_info_message("")
@@ -526,6 +724,7 @@ class ZGeoGsPanel(QDockWidget):
         if mode == "connect" and client is not None:
             self._client = client
             self.styles_tab.set_client(client)
+            self.gwc_tab.set_client(client)
             self._connected = True
             self._info = task.info
             self._save_settings()
@@ -544,6 +743,9 @@ class ZGeoGsPanel(QDockWidget):
             self._start_styles_load()
             self._start_workspaces_load()
             self._start_stores_load()
+            self._start_layer_groups_load()
+            self._start_resources_load()
+            self._start_gwc_load()
             return
 
         self._info = task.info
@@ -580,7 +782,7 @@ class ZGeoGsPanel(QDockWidget):
             self._set_connection_message(message, ERROR_COLOR)
             self.connection_changed.emit(False, "")
             QMessageBox.warning(
-                self, "ZGeo-GS — ошибка подключения", message
+                self, "ZGeo-GS — ошибка подключения", tr_text(message)
             )
         else:
             self._set_info_message(
@@ -625,6 +827,27 @@ class ZGeoGsPanel(QDockWidget):
             and self._stores_task is None
         ):
             self._start_stores_load()
+        if (
+            index == 7
+            and self._connected
+            and not self._layer_groups_loaded
+            and self._layer_groups_task is None
+        ):
+            self._start_layer_groups_load()
+        if (
+            index == 8
+            and self._connected
+            and not self._resources_loaded
+            and self._resources_task is None
+        ):
+            self._start_resources_load()
+        if (
+            index == 9
+            and self._connected
+            and not self._gwc_loaded
+            and self._gwc_task is None
+        ):
+            self._start_gwc_load()
 
     def _on_layers_refresh_clicked(self) -> None:
         if not self._connected or self._client is None:
@@ -639,8 +862,10 @@ class ZGeoGsPanel(QDockWidget):
         if not self._connected or self._client is None:
             QMessageBox.warning(
                 self,
-                "ZGeo-GS — добавление слоя",
-                "Сначала подключитесь к GeoServer на вкладке «Соединение».",
+                tr_text("ZGeo-GS — добавление слоя"),
+                tr_text(
+                    "Сначала подключитесь к GeoServer на вкладке «Соединение»."
+                ),
             )
             return
 
@@ -665,7 +890,7 @@ class ZGeoGsPanel(QDockWidget):
                 ERROR_COLOR,
             )
             QMessageBox.warning(
-                self, "ZGeo-GS — добавление слоя", error_text
+                self, tr_text("ZGeo-GS — добавление слоя"), tr_text(error_text)
             )
             return
 
@@ -729,7 +954,7 @@ class ZGeoGsPanel(QDockWidget):
             messages.insert(0, "Слои не найдены.")
         if messages:
             color = ERROR_COLOR if not catalog.layers else WARNING_COLOR
-            self.layers_tab.set_message(" ".join(messages), color)
+            self.layers_tab.set_message("\n".join(messages), color)
 
     def _on_layers_terminated(self, task: LayersTask) -> None:
         if self._layers_task is not task:
@@ -917,7 +1142,7 @@ class ZGeoGsPanel(QDockWidget):
             messages.insert(0, "Стили не найдены.")
         if messages:
             color = ERROR_COLOR if not catalog.styles else WARNING_COLOR
-            self.styles_tab.set_message(" ".join(messages), color)
+            self.styles_tab.set_message("\n".join(messages), color)
 
     def _on_styles_terminated(self, task: StylesTask) -> None:
         if self._styles_task is not task:
@@ -1019,7 +1244,7 @@ class ZGeoGsPanel(QDockWidget):
             messages.insert(0, "Рабочие области не найдены.")
         if messages:
             color = ERROR_COLOR if not catalog.workspaces else WARNING_COLOR
-            self.workspaces_tab.set_message(" ".join(messages), color)
+            self.workspaces_tab.set_message("\n".join(messages), color)
 
     def _on_workspaces_terminated(self, task: WorkspacesTask) -> None:
         if self._workspaces_task is not task:
@@ -1119,7 +1344,7 @@ class ZGeoGsPanel(QDockWidget):
             messages.insert(0, "Хранилища не найдены.")
         if messages:
             color = ERROR_COLOR if not catalog.stores else WARNING_COLOR
-            self.stores_tab.set_message(" ".join(messages), color)
+            self.stores_tab.set_message("\n".join(messages), color)
 
     def _on_stores_terminated(self, task: StoresTask) -> None:
         if self._stores_task is not task:
@@ -1151,6 +1376,302 @@ class ZGeoGsPanel(QDockWidget):
         except (RuntimeError, AttributeError):
             pass
 
+    # ------------------------------------------------------- layer groups
+
+    def _on_layer_groups_refresh_clicked(self) -> None:
+        if not self._connected or self._client is None:
+            return
+        if self._layer_groups_task is not None:
+            return
+        self._start_layer_groups_load()
+
+    def _start_layer_groups_load(self) -> None:
+        client = self._client
+        if (
+            client is None
+            or not self._connected
+            or self._layer_groups_task is not None
+        ):
+            return
+
+        task = LayerGroupsTask(client)
+        task.taskCompleted.connect(
+            lambda: self._on_layer_groups_completed(task, client)
+        )
+        task.taskTerminated.connect(
+            lambda: self._on_layer_groups_terminated(task)
+        )
+        self._layer_groups_task = task
+        self.layer_groups_tab.set_loading(True)
+
+        manager = QgsApplication.taskManager()
+        if manager is None:
+            self._finish_layer_groups_task()
+            self.layer_groups_tab.set_message(
+                "Менеджер задач QGIS недоступен.", ERROR_COLOR
+            )
+            return
+        try:
+            manager.addTask(task)
+        except (RuntimeError, TypeError) as error:
+            self._finish_layer_groups_task()
+            self.layer_groups_tab.set_message(
+                "Не удалось запустить запрос групп слоёв: {}".format(error),
+                ERROR_COLOR,
+            )
+
+    def _on_layer_groups_completed(
+        self, task: LayerGroupsTask, client: GeoServerClient
+    ) -> None:
+        if self._layer_groups_task is not task:
+            return
+        self._finish_layer_groups_task()
+
+        if not self._connected or self._client is not client:
+            return
+
+        catalog = task.catalog
+        if catalog is None:
+            self.layer_groups_tab.set_message(
+                "Сервер не вернул список групп слоёв.", ERROR_COLOR
+            )
+            return
+
+        self.layer_groups_tab.set_layer_groups(catalog.groups)
+        self._layer_groups_loaded = True
+        messages = list(catalog.warnings)
+        if not catalog.groups:
+            messages.insert(0, "Группы слоёв не найдены.")
+        if messages:
+            color = ERROR_COLOR if not catalog.groups else WARNING_COLOR
+            self.layer_groups_tab.set_message("\n".join(messages), color)
+
+    def _on_layer_groups_terminated(self, task: LayerGroupsTask) -> None:
+        if self._layer_groups_task is not task:
+            return
+        self._finish_layer_groups_task()
+
+        message = task.error or "Запрос списка групп слоёв прерван."
+        self._log_warning(message)
+        if self._connected:
+            self.layer_groups_tab.set_message(message, ERROR_COLOR)
+
+    def _finish_layer_groups_task(self) -> None:
+        self._layer_groups_task = None
+        self.layer_groups_tab.set_loading(False)
+
+    def _stop_layer_groups_task(self) -> None:
+        task = self._layer_groups_task
+        self._layer_groups_task = None
+        self.layer_groups_tab.set_loading(False)
+        if task is None:
+            return
+        for signal in (task.taskCompleted, task.taskTerminated):
+            try:
+                signal.disconnect()
+            except (TypeError, RuntimeError):
+                pass
+        try:
+            task.cancel()
+        except (RuntimeError, AttributeError):
+            pass
+
+    # ------------------------------------------------------------ resources
+
+    def _on_resources_refresh_clicked(self) -> None:
+        if not self._connected or self._client is None:
+            return
+        if self._resources_task is not None:
+            return
+        self._start_resources_load()
+
+    def _start_resources_load(self) -> None:
+        client = self._client
+        if (
+            client is None
+            or not self._connected
+            or self._resources_task is not None
+        ):
+            return
+
+        task = ResourcesTask(client)
+        task.taskCompleted.connect(
+            lambda: self._on_resources_completed(task, client)
+        )
+        task.taskTerminated.connect(
+            lambda: self._on_resources_terminated(task)
+        )
+        self._resources_task = task
+        self.resources_tab.set_loading(True)
+
+        manager = QgsApplication.taskManager()
+        if manager is None:
+            self._finish_resources_task()
+            self.resources_tab.set_message(
+                "Менеджер задач QGIS недоступен.", ERROR_COLOR
+            )
+            return
+        try:
+            manager.addTask(task)
+        except (RuntimeError, TypeError) as error:
+            self._finish_resources_task()
+            self.resources_tab.set_message(
+                "Не удалось запустить запрос ресурсов: {}".format(error),
+                ERROR_COLOR,
+            )
+
+    def _on_resources_completed(
+        self, task: ResourcesTask, client: GeoServerClient
+    ) -> None:
+        if self._resources_task is not task:
+            return
+        self._finish_resources_task()
+
+        if not self._connected or self._client is not client:
+            return
+
+        catalog = task.catalog
+        if catalog is None:
+            self.resources_tab.set_message(
+                "Сервер не вернул список ресурсов.", ERROR_COLOR
+            )
+            return
+
+        self.resources_tab.set_resources(catalog.resources)
+        self._resources_loaded = True
+        messages = list(catalog.warnings)
+        if not catalog.resources:
+            messages.insert(0, "Ресурсы не найдены.")
+        if messages:
+            color = ERROR_COLOR if not catalog.resources else WARNING_COLOR
+            self.resources_tab.set_message("\n".join(messages), color)
+
+    def _on_resources_terminated(self, task: ResourcesTask) -> None:
+        if self._resources_task is not task:
+            return
+        self._finish_resources_task()
+
+        message = task.error or "Запрос списка ресурсов прерван."
+        self._log_warning(message)
+        if self._connected:
+            self.resources_tab.set_message(message, ERROR_COLOR)
+
+    def _finish_resources_task(self) -> None:
+        self._resources_task = None
+        self.resources_tab.set_loading(False)
+
+    def _stop_resources_task(self) -> None:
+        task = self._resources_task
+        self._resources_task = None
+        self.resources_tab.set_loading(False)
+        if task is None:
+            return
+        for signal in (task.taskCompleted, task.taskTerminated):
+            try:
+                signal.disconnect()
+            except (TypeError, RuntimeError):
+                pass
+        try:
+            task.cancel()
+        except (RuntimeError, AttributeError):
+            pass
+
+    # ----------------------------------------------------------- кэш GWC
+
+    def _on_gwc_refresh_clicked(self) -> None:
+        if not self._connected or self._client is None:
+            return
+        if self._gwc_task is not None:
+            return
+        self._start_gwc_load()
+
+    def _start_gwc_load(self) -> None:
+        client = self._client
+        if client is None or not self._connected or self._gwc_task is not None:
+            return
+
+        task = GwcCacheTask(client)
+        task.taskCompleted.connect(
+            lambda: self._on_gwc_completed(task, client)
+        )
+        task.taskTerminated.connect(
+            lambda: self._on_gwc_terminated(task)
+        )
+        self._gwc_task = task
+        self.gwc_tab.set_loading(True)
+
+        manager = QgsApplication.taskManager()
+        if manager is None:
+            self._finish_gwc_task()
+            self.gwc_tab.set_message(
+                "Менеджер задач QGIS недоступен.", ERROR_COLOR
+            )
+            return
+        try:
+            manager.addTask(task)
+        except (RuntimeError, TypeError) as error:
+            self._finish_gwc_task()
+            self.gwc_tab.set_message(
+                "Не удалось запустить запрос кэша GWC: {}".format(error),
+                ERROR_COLOR,
+            )
+
+    def _on_gwc_completed(
+        self, task: GwcCacheTask, client: GeoServerClient
+    ) -> None:
+        if self._gwc_task is not task:
+            return
+        self._finish_gwc_task()
+
+        if not self._connected or self._client is not client:
+            return
+
+        catalog = task.catalog
+        if catalog is None:
+            self.gwc_tab.set_message(
+                "Сервер не вернул данные кэша GWC.", ERROR_COLOR
+            )
+            return
+
+        self.gwc_tab.set_gwc(catalog)
+        self._gwc_loaded = True
+        messages = list(catalog.warnings)
+        if not catalog.layers:
+            messages.insert(0, "Слои не найдены.")
+        if messages:
+            color = ERROR_COLOR if not catalog.layers else WARNING_COLOR
+            self.gwc_tab.set_message("\n".join(messages), color)
+
+    def _on_gwc_terminated(self, task: GwcCacheTask) -> None:
+        if self._gwc_task is not task:
+            return
+        self._finish_gwc_task()
+
+        message = task.error or "Запрос кэша GWC прерван."
+        self._log_warning(message)
+        if self._connected:
+            self.gwc_tab.set_message(message, ERROR_COLOR)
+
+    def _finish_gwc_task(self) -> None:
+        self._gwc_task = None
+        self.gwc_tab.set_loading(False)
+
+    def _stop_gwc_task(self) -> None:
+        task = self._gwc_task
+        self._gwc_task = None
+        self.gwc_tab.set_loading(False)
+        if task is None:
+            return
+        for signal in (task.taskCompleted, task.taskTerminated):
+            try:
+                signal.disconnect()
+            except (TypeError, RuntimeError):
+                pass
+        try:
+            task.cancel()
+        except (RuntimeError, AttributeError):
+            pass
+
     # ------------------------------------------------------------- state
 
     def _set_busy(self, busy: bool) -> None:
@@ -1169,18 +1690,18 @@ class ZGeoGsPanel(QDockWidget):
         self.refresh_button.setEnabled(connected and not busy)
 
         if busy and not connected:
-            text = "Соединение…"
+            text = tr_text("Соединение…")
         else:
-            text = "Разъединить" if connected else "Соединить"
+            text = tr_text("Разъединить" if connected else "Соединить")
         self.connect_button.setText(text)
 
         if connected:
             self.connect_button.setToolTip(
-                "Разорвать соединение с GeoServer"
+                tr_text("Разорвать соединение с GeoServer")
             )
         else:
             self.connect_button.setToolTip(
-                "Подключиться к GeoServer по REST API"
+                tr_text("Подключиться к GeoServer по REST API")
             )
 
     # ------------------------------------------------------------- render
@@ -1188,12 +1709,30 @@ class ZGeoGsPanel(QDockWidget):
     def _set_connection_message(
         self, text: str, color: Optional[str] = None
     ) -> None:
-        self.connection_status.setText(self._format_message(text, color))
+        self._connection_message = text or ""
+        self._connection_color = color or ""
+        self._render_connection_message()
 
     def _set_info_message(
         self, text: str, color: Optional[str] = None
     ) -> None:
-        self.info_status.setText(self._format_message(text, color))
+        self._info_message = text or ""
+        self._info_color = color or ""
+        self._render_info_message()
+
+    def _render_connection_message(self) -> None:
+        self.connection_status.setText(
+            self._format_message(
+                tr_text(self._connection_message), self._connection_color
+            )
+        )
+
+    def _render_info_message(self) -> None:
+        self.info_status.setText(
+            self._format_message(
+                tr_text(self._info_message), self._info_color
+            )
+        )
 
     @staticmethod
     def _format_message(text: str, color: Optional[str] = None) -> str:
@@ -1212,9 +1751,14 @@ class ZGeoGsPanel(QDockWidget):
         if info is None:
             self.info_view.setHtml(
                 "<html><body style='font-family: sans-serif; font-size: 10pt;'>"
-                "<p style='color:{}'>Сначала подключитесь к серверу GeoServer "
-                "на вкладке «Соединение».</p></body></html>".format(
-                    MUTED_COLOR
+                "<p style='color:{}'>{}</p></body></html>".format(
+                    MUTED_COLOR,
+                    escape(
+                        tr_text(
+                            "Сначала подключитесь к серверу GeoServer "
+                            "на вкладке «Соединение»."
+                        )
+                    ),
                 )
             )
             return
@@ -1229,13 +1773,16 @@ class ZGeoGsPanel(QDockWidget):
         ]
 
         rows = (
-            ("Сервер", info.server_url),
-            ("Версия GeoServer", info.version.get("Version", "")),
-            ("Git-ревизия", info.version.get("Git-Revision", "")),
-            ("Сборка", info.version.get("Build-Timestamp", "")),
+            (tr_text("Сервер"), info.server_url),
+            (tr_text("Версия GeoServer"), info.version.get("Version", "")),
+            (tr_text("Git-ревизия"), info.version.get("Git-Revision", "")),
+            (tr_text("Сборка"), info.version.get("Build-Timestamp", "")),
             ("Java", info.version.get("Java-Version", "")),
-            ("Операционная система", info.version.get("Operating-System", "")),
-            ("Обновлено", self._format_time(info)),
+            (
+                tr_text("Операционная система"),
+                info.version.get("Operating-System", ""),
+            ),
+            (tr_text("Обновлено"), self._format_time(info)),
         )
         for label, value in rows:
             if not value:
@@ -1248,7 +1795,7 @@ class ZGeoGsPanel(QDockWidget):
             )
         parts.append("</table>")
 
-        parts.append("<h3>Компоненты и состояние</h3>")
+        parts.append("<h3>{}</h3>".format(tr_text("Компоненты и состояние")))
         if info.status:
             if all(status == "—" for _, status in info.status):
                 shown = [name for name, _ in info.status[:50]]
@@ -1259,14 +1806,26 @@ class ZGeoGsPanel(QDockWidget):
                 )
                 if len(info.status) > len(shown):
                     parts.append(
-                        "<p style='color:{}'>… и ещё {}.</p>".format(
+                        "<p style='color:{}'>{}</p>".format(
                             MUTED_COLOR,
-                            len(info.status) - len(shown),
+                            escape(
+                                tr_format(
+                                    "… и ещё {}.",
+                                    len(info.status) - len(shown),
+                                )
+                            ),
                         )
                     )
                 parts.append(
-                    "<p style='color:{}'>Сервер вернул список компонентов "
-                    "без детального статуса.</p>".format(MUTED_COLOR)
+                    "<p style='color:{}'>{}</p>".format(
+                        MUTED_COLOR,
+                        escape(
+                            tr_text(
+                                "Сервер вернул список компонентов "
+                                "без детального статуса."
+                            )
+                        ),
+                    )
                 )
             else:
                 parts.append(
@@ -1302,15 +1861,17 @@ class ZGeoGsPanel(QDockWidget):
                 parts.append("</table>")
         else:
             parts.append(
-                "<p style='color:{}'>Состояние не получено.</p>".format(
-                    MUTED_COLOR
+                "<p style='color:{}'>{}</p>".format(
+                    MUTED_COLOR, escape(tr_text("Состояние не получено."))
                 )
             )
 
         parts.append(
-            "<h3>Рабочие области "
+            "<h3>{} "
             "<span style='color:{}; font-weight:normal;'>({})</span></h3>".format(
-                MUTED_COLOR, len(info.workspaces)
+                escape(tr_text("Рабочие области")),
+                MUTED_COLOR,
+                len(info.workspaces),
             )
         )
         if info.workspaces:
@@ -1322,22 +1883,28 @@ class ZGeoGsPanel(QDockWidget):
             )
             if len(info.workspaces) > len(shown):
                 parts.append(
-                    "<p style='color:{}'>… и ещё {}.</p>".format(
+                    "<p style='color:{}'>{}</p>".format(
                         MUTED_COLOR,
-                        len(info.workspaces) - len(shown),
+                        escape(
+                            tr_format(
+                                "… и ещё {}.",
+                                len(info.workspaces) - len(shown),
+                            )
+                        ),
                     )
                 )
         else:
             parts.append(
-                "<p style='color:{}'>Рабочие области не найдены.</p>".format(
-                    MUTED_COLOR
+                "<p style='color:{}'>{}</p>".format(
+                    MUTED_COLOR,
+                    escape(tr_text("Рабочие области не найдены.")),
                 )
             )
 
         parts.append(
-            "<h3>Слои "
+            "<h3>{} "
             "<span style='color:{}; font-weight:normal;'>({})</span></h3>".format(
-                MUTED_COLOR, len(info.layers)
+                escape(tr_text("Слои")), MUTED_COLOR, len(info.layers)
             )
         )
         if info.layers:
@@ -1349,22 +1916,31 @@ class ZGeoGsPanel(QDockWidget):
             )
             if len(info.layers) > len(shown):
                 parts.append(
-                    "<p style='color:{}'>… и ещё {}.</p>".format(
+                    "<p style='color:{}'>{}</p>".format(
                         MUTED_COLOR,
-                        len(info.layers) - len(shown),
+                        escape(
+                            tr_format(
+                                "… и ещё {}.",
+                                len(info.layers) - len(shown),
+                            )
+                        ),
                     )
                 )
         else:
             parts.append(
-                "<p style='color:{}'>Слои не найдены.</p>".format(MUTED_COLOR)
+                "<p style='color:{}'>{}</p>".format(
+                    MUTED_COLOR, escape(tr_text("Слои не найдены."))
+                )
             )
 
         if info.warnings:
-            parts.append("<h3>Предупреждения</h3><ul>")
+            parts.append(
+                "<h3>{}</h3><ul>".format(escape(tr_text("Предупреждения")))
+            )
             for warning in info.warnings:
                 parts.append(
                     "<li style='color:#b8860b;'>{}</li>".format(
-                        escape(warning)
+                        escape(tr_text(warning))
                     )
                 )
             parts.append("</ul>")
@@ -1395,6 +1971,9 @@ class ZGeoGsPanel(QDockWidget):
         self._stop_styles_task()
         self._stop_workspaces_task()
         self._stop_stores_task()
+        self._stop_layer_groups_task()
+        self._stop_resources_task()
+        self._stop_gwc_task()
         self._connected = False
 
         task = self._task
@@ -1403,6 +1982,7 @@ class ZGeoGsPanel(QDockWidget):
         self._pending_mode = ""
         self._client = None
         self.styles_tab.set_client(None)
+        self.gwc_tab.set_client(None)
         if task is None:
             return
         for signal in (task.taskCompleted, task.taskTerminated):

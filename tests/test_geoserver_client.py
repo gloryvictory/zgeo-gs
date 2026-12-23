@@ -23,6 +23,7 @@ from geoserver_client import (  # noqa: E402
     GeoServerResponseError,
     normalize_server_url,
 )
+from i18n import set_language, tr_text  # noqa: E402
 
 Route = Tuple[int, Union[str, bytes], str]
 
@@ -388,12 +389,16 @@ class FakeGeoServer:
         routes: Dict[str, Route],
         login: str = "admin",
         password: str = "geoserver",
+        post_routes: Optional[Dict[str, Route]] = None,
     ) -> None:
         self.routes = routes
+        self.post_routes = post_routes or {}
         self.expected_auth = _auth(login, password)
         self.requests = []
+        self.post_requests = []
         handler = self._make_handler()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.server.daemon_threads = True
         self.thread = threading.Thread(
             target=self.server.serve_forever, daemon=True
         )
@@ -405,14 +410,28 @@ class FakeGeoServer:
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self):  # noqa: N802 - HTTP API
-                outer.requests.append(self.path)
+            def _send_route(self, route: Route) -> None:
+                status, body, content_type = route
+                payload = body if isinstance(body, bytes) else body.encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def _authorized(self) -> bool:
                 if self.headers.get("Authorization") != outer.expected_auth:
                     self.send_response(401)
                     self.send_header(
                         "WWW-Authenticate", 'Basic realm="GeoServer"'
                     )
                     self.end_headers()
+                    return False
+                return True
+
+            def do_GET(self):  # noqa: N802 - HTTP API
+                outer.requests.append(self.path)
+                if not self._authorized():
                     return
 
                 path = self.path.split("?", 1)[0]
@@ -421,14 +440,28 @@ class FakeGeoServer:
                     self.send_response(404)
                     self.end_headers()
                     return
+                self._send_route(route)
 
-                status, body, content_type = route
-                payload = body if isinstance(body, bytes) else body.encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
+            def do_POST(self):  # noqa: N802 - HTTP API
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length > 0 else b""
+                try:
+                    decoded = json.loads(raw.decode("utf-8")) if raw else None
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    decoded = raw.decode("utf-8", errors="replace")
+                outer.post_requests.append(
+                    (self.path, decoded, self.headers.get("Content-Type"))
+                )
+                if not self._authorized():
+                    return
+
+                path = self.path.split("?", 1)[0]
+                route = outer.post_routes.get(path)
+                if route is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self._send_route(route)
 
             def log_message(self, format, *args):  # noqa: A002
                 pass
@@ -496,8 +529,11 @@ class GeoServerClientTest(unittest.TestCase):
         routes: Dict[str, Route],
         login: str = "admin",
         password: str = "geoserver",
+        post_routes: Optional[Dict[str, Route]] = None,
     ) -> FakeGeoServer:
-        self.server = FakeGeoServer(routes, login, password)
+        self.server = FakeGeoServer(
+            routes, login, password, post_routes=post_routes
+        )
         return self.server
 
     def _routes(self) -> Dict[str, Route]:
@@ -1806,6 +1842,630 @@ class GeoServerClientTest(unittest.TestCase):
 
         with self.assertRaises(GeoServerConnectionError):
             client.fetch_info()
+
+
+class NewTabsClientTest(unittest.TestCase):
+    def setUp(self) -> None:
+        set_language("ru")
+        self.server: Optional[FakeGeoServer] = None
+
+    def tearDown(self) -> None:
+        set_language("ru")
+        if self.server is not None:
+            self.server.close()
+
+    def _start(
+        self,
+        routes: Dict[str, Route],
+        post_routes: Optional[Dict[str, Route]] = None,
+    ) -> FakeGeoServer:
+        self.server = FakeGeoServer(routes, post_routes=post_routes)
+        return self.server
+
+    @staticmethod
+    def _workspaces_route() -> Route:
+        return _json_route(
+            {
+                "workspaces": {
+                    "workspace": [
+                        {
+                            "name": "gdx2",
+                            "href": (
+                                "http://example.org/geoserver/rest/"
+                                "workspaces/gdx2.json"
+                            ),
+                        }
+                    ]
+                }
+            }
+        )
+
+    def _layer_group_routes(self) -> Dict[str, Route]:
+        return {
+            "/geoserver/rest/layergroups.json": _json_route(
+                {
+                    "layerGroups": {
+                        "layerGroup": [
+                            {
+                                "name": "global_group",
+                                "href": (
+                                    "http://example.org/geoserver/rest/"
+                                    "layergroups/global_group.json"
+                                ),
+                            }
+                        ]
+                    }
+                }
+            ),
+            "/geoserver/rest/layergroups/global_group.json": _json_route(
+                {
+                    "layerGroup": {
+                        "name": "global_group",
+                        "mode": "NAMED",
+                        "title": "Global",
+                        "abstractTxt": "Global group",
+                        "publishables": {
+                            "published": [
+                                {"@type": "layer", "name": "cite:roads"}
+                            ]
+                        },
+                        "styles": {"style": [{"name": "line"}]},
+                        "bounds": {
+                            "minx": 0,
+                            "miny": 0,
+                            "maxx": 10,
+                            "maxy": 20,
+                            "crs": "EPSG:4326",
+                        },
+                        "advertised": True,
+                        "dateCreated": "2024-01-01",
+                        "dateModified": "2024-01-02",
+                    }
+                }
+            ),
+            "/geoserver/rest/workspaces.json": self._workspaces_route(),
+            "/geoserver/rest/workspaces/gdx2/layergroups.json": _json_route(
+                {
+                    "layerGroups": {
+                        "layerGroup": [
+                            {"name": "MyGroup2"},
+                            {
+                                "name": "MyGroup1",
+                                "href": (
+                                    "http://example.org/geoserver/rest/"
+                                    "workspaces/gdx2/layergroups/MyGroup1.json"
+                                ),
+                            },
+                            {
+                                "name": "MyGroup1",
+                                "href": (
+                                    "http://example.org/geoserver/rest/"
+                                    "workspaces/gdx2/layergroups/MyGroup1.json"
+                                ),
+                            },
+                        ]
+                    }
+                }
+            ),
+            "/geoserver/rest/workspaces/gdx2/layergroups/MyGroup1.json": (
+                _json_route(
+                    {
+                        "layerGroup": {
+                            "name": "MyGroup1",
+                            "mode": "SINGLE",
+                            "title": "Group 1",
+                            "abstractTxt": "About group",
+                            "workspace": {"name": "gdx2"},
+                            "publishables": {
+                                "published": [
+                                    {"@type": "layer", "name": "gdx2:field"},
+                                    {"@type": "layer", "name": "gdx2:lu"},
+                                ]
+                            },
+                            "styles": {
+                                "style": [
+                                    {"name": "polygon"},
+                                    {"name": "polygon"},
+                                ]
+                            },
+                            "bounds": {
+                                "minx": -20037508.342789244,
+                                "miny": -20048966.104014594,
+                                "maxx": 20037508.342789244,
+                                "maxy": 20048966.104014594,
+                                "crs": "EPSG:3857",
+                            },
+                            "advertised": False,
+                            "dateCreated": "2024-02-01",
+                            "dateModified": "2024-02-02",
+                        }
+                    }
+                )
+            ),
+        }
+
+    def test_fetch_layer_groups(self):
+        server = self._start(self._layer_group_routes())
+
+        catalog = GeoServerClient(server.url).fetch_layer_groups()
+
+        self.assertEqual(catalog.total, 3)
+        self.assertEqual(
+            [(group.workspace, group.name) for group in catalog.groups],
+            [
+                ("", "global_group"),
+                ("gdx2", "MyGroup1"),
+                ("gdx2", "MyGroup2"),
+            ],
+        )
+        global_group, group1, group2 = catalog.groups
+        self.assertEqual(global_group.mode, "NAMED")
+        self.assertEqual(global_group.layers, ["cite:roads"])
+        self.assertEqual(global_group.styles, ["line"])
+        self.assertEqual(global_group.crs, "EPSG:4326")
+        self.assertEqual(global_group.bbox, "0, 0, 10, 20")
+        self.assertEqual(global_group.advertised_text, "Да")
+        self.assertEqual(global_group.created, "2024-01-01")
+        self.assertEqual(group1.title, "Group 1")
+        self.assertEqual(group1.description, "About group")
+        self.assertEqual(group1.layers, ["gdx2:field", "gdx2:lu"])
+        self.assertEqual(group1.styles, ["polygon"])
+        self.assertIn("EPSG:3857", group1.crs)
+        self.assertEqual(
+            group1.bbox,
+            "-20037508.342789, -20048966.104015, "
+            "20037508.342789, 20048966.104015",
+        )
+        self.assertEqual(group1.advertised_text, "Нет")
+        self.assertIn("не найден", group2.error)
+        self.assertEqual(
+            catalog.warnings,
+            ["Не удалось получить сведения о 1 группах слоёв."],
+        )
+
+        set_language("en")
+        self.assertEqual(group1.advertised_text, "No")
+        translated = tr_text(catalog.warnings[0])
+        self.assertEqual(
+            translated,
+            "Failed to load details for 1 layer groups.",
+        )
+        self.assertNotRegex(translated, "[А-Яа-яЁё]")
+        self.assertEqual(tr_text(group2.error), "REST resource not found (HTTP 404). Check the GeoServer address and context.")
+
+    def test_fetch_layer_groups_limit_and_global_error(self):
+        routes = self._layer_group_routes()
+        routes["/geoserver/rest/layergroups.json"] = (500, "boom", "text/plain")
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_layer_groups(limit=1)
+
+        self.assertEqual(catalog.total, 2)
+        self.assertEqual(
+            [group.name for group in catalog.groups], ["MyGroup1", "MyGroup2"]
+        )
+        self.assertEqual(catalog.groups[1].mode, "")
+        self.assertIn(
+            "Подробности получены для первых 1 из 2 групп слоёв.",
+            catalog.warnings,
+        )
+
+    def _resource_routes(self) -> Dict[str, Route]:
+        routes = {
+            "/geoserver/rest/workspaces.json": self._workspaces_route(),
+            "/geoserver/rest/workspaces/gdx2/datastores.json": _json_route(
+                {
+                    "dataStores": {
+                        "dataStore": [
+                            {
+                                "name": "gdx2db",
+                                "href": (
+                                    "http://example.org/geoserver/rest/"
+                                    "workspaces/gdx2/datastores/gdx2db.json"
+                                ),
+                            }
+                        ]
+                    }
+                }
+            ),
+            "/geoserver/rest/workspaces/gdx2/coveragestores.json": (
+                _json_route(
+                    {
+                        "coverageStores": {
+                            "coverageStore": [
+                                {
+                                    "name": "rasters",
+                                    "href": (
+                                        "http://example.org/geoserver/rest/"
+                                        "workspaces/gdx2/coveragestores/"
+                                        "rasters.json"
+                                    ),
+                                }
+                            ]
+                        }
+                    }
+                )
+            ),
+            (
+                "/geoserver/rest/workspaces/gdx2/datastores/gdx2db/"
+                "featuretypes.json"
+            ): _json_route(
+                {
+                    "featureTypes": {
+                        "featureType": [{"name": "field"}, {"name": "broken"}]
+                    }
+                }
+            ),
+            (
+                "/geoserver/rest/workspaces/gdx2/coveragestores/rasters/"
+                "coverages.json"
+            ): _json_route({"coverages": {"coverage": [{"name": "dem"}]}}),
+            (
+                "/geoserver/rest/workspaces/gdx2/datastores/gdx2db/"
+                "featuretypes/field.json"
+            ): _json_route(
+                {
+                    "featureType": {
+                        "name": "field",
+                        "nativeName": "field_table",
+                        "title": "Field parcels",
+                        "namespace": {"name": "gdx2"},
+                        "store": {"name": "gdx2:gdx2db"},
+                        "attributes": {
+                            "attribute": [
+                                {
+                                    "name": "geom",
+                                    "binding": (
+                                        "org.locationtech.jts.geom."
+                                        "MultiPolygon"
+                                    ),
+                                },
+                                {"name": "name", "binding": "java.lang.String"},
+                            ]
+                        },
+                        "srs": "EPSG:3857",
+                        "nativeBoundingBox": {
+                            "minx": -10,
+                            "miny": -20,
+                            "maxx": 10,
+                            "maxy": 20,
+                            "crs": "EPSG:3857",
+                        },
+                        "latLonBoundingBox": {
+                            "minx": -999,
+                            "miny": -999,
+                            "maxx": 999,
+                            "maxy": 999,
+                            "crs": "EPSG:4326",
+                        },
+                        "enabled": True,
+                        "advertised": False,
+                        "dateModified": "2024-03-01",
+                    }
+                }
+            ),
+            (
+                "/geoserver/rest/workspaces/gdx2/coveragestores/rasters/"
+                "coverages/dem.json"
+            ): _json_route(
+                {
+                    "coverage": {
+                        "name": "dem",
+                        "nativeName": "dem_tif",
+                        "title": "Elevation",
+                        "namespace": {"name": "gdx2"},
+                        "store": {"name": "rasters"},
+                        "type": "GeoTIFF",
+                        "srs": "EPSG:4326",
+                        "nativeBoundingBox": {
+                            "minx": 1,
+                            "miny": 2,
+                            "maxx": 3,
+                            "maxy": 4,
+                            "crs": "EPSG:4326",
+                        },
+                        "dimensions": {
+                            "coverageDimension": [{"name": "RED"}]
+                        },
+                        "parameters": {
+                            "entry": [
+                                {
+                                    "@key": "InputTransparentColor",
+                                    "$": "000000",
+                                },
+                                {"@key": "Password", "$": "secret"},
+                                {"@key": "foo"},
+                            ]
+                        },
+                        "enabled": True,
+                        "advertised": True,
+                        "dateModified": "2024-03-02",
+                    }
+                }
+            ),
+        }
+        return routes
+
+    def test_fetch_resources(self):
+        server = self._start(self._resource_routes())
+
+        catalog = GeoServerClient(server.url).fetch_resources()
+
+        self.assertEqual(catalog.total, 3)
+        self.assertEqual(
+            [resource.name for resource in catalog.resources],
+            ["broken", "field", "dem"],
+        )
+        broken, field, dem = catalog.resources
+        self.assertIn("не найден", broken.error)
+        self.assertEqual(field.kind_text, "Тип объектов")
+        self.assertEqual(field.native_name, "field_table")
+        self.assertEqual(field.title, "Field parcels")
+        self.assertEqual(field.type, "MultiPolygon")
+        self.assertEqual(field.srs, "EPSG:3857")
+        self.assertEqual(field.bbox, "-10, -20, 10, 20")
+        self.assertEqual(field.attributes_count, 2)
+        self.assertEqual(field.attributes_text, "2")
+        self.assertEqual(field.enabled_text, "Да")
+        self.assertEqual(field.advertised_text, "Нет")
+        self.assertEqual(field.store, "gdx2db")
+        self.assertEqual(dem.kind_text, "Покрытие")
+        self.assertEqual(dem.type, "GeoTIFF")
+        self.assertEqual(dem.dimensions_text, "1: RED")
+        self.assertEqual(
+            dem.parameters, ["InputTransparentColor=000000", "foo"]
+        )
+        self.assertEqual(dem.parameters_text, "InputTransparentColor=000000, foo")
+        self.assertEqual(
+            catalog.warnings,
+            ["Не удалось получить сведения о 1 ресурсах."],
+        )
+
+        set_language("en")
+        self.assertEqual(field.kind_text, "Feature type")
+        self.assertEqual(dem.kind_text, "Coverage")
+        self.assertEqual(field.enabled_text, "Yes")
+        error = tr_text(broken.error)
+        self.assertNotRegex(error, "[А-Яа-яЁё]")
+        warning = tr_text(catalog.warnings[0])
+        self.assertEqual(warning, "Failed to load details for 1 resources.")
+        self.assertNotRegex(warning, "[А-Яа-яЁё]")
+
+    def _gwc_routes(self) -> Dict[str, Route]:
+        return {
+            "/geoserver/gwc/rest/layers.json": _json_route(
+                ["gdx2:stl", "topp:states"]
+            ),
+            "/geoserver/gwc/rest/gridsets.json": _json_route(
+                ["WebMercatorQuad", "EPSG:4326"]
+            ),
+            "/geoserver/gwc/rest/diskquota.json": _json_route(
+                {
+                    "org.geowebcache.diskquota.DiskQuotaConfig": {
+                        "enabled": False,
+                        "globalQuota": {
+                            "bytes": 524288000,
+                            "used": 1024,
+                        },
+                        "cacheCleanUpFrequency": "10",
+                    }
+                }
+            ),
+            "/geoserver/gwc/rest/layers/gdx2:stl.json": _json_route(
+                {
+                    "GeoServerLayer": {
+                        "name": "gdx2:stl",
+                        "enabled": True,
+                        "inMemoryCached": False,
+                        "mimeFormats": ["image/png", "image/jpeg"],
+                        "gridSubsets": [
+                            {"gridSetName": "WebMercatorQuad"}
+                        ],
+                    }
+                }
+            ),
+            "/geoserver/gwc/rest/gridsets/WebMercatorQuad.json": _json_route(
+                {
+                    "gridSet": {
+                        "name": "WebMercatorQuad",
+                        "srs": {"number": 3857},
+                        "extent": {
+                            "coords": {
+                                "double": [
+                                    -20037508.342789244,
+                                    -20037508.342789244,
+                                    20037508.342789244,
+                                    20037508.342789244,
+                                ]
+                            }
+                        },
+                        "zoomLevels": [{"resolution": 1}, {"resolution": 0.5}],
+                    }
+                }
+            ),
+        }
+
+    def test_fetch_gwc_cache(self):
+        server = self._start(self._gwc_routes())
+
+        catalog = GeoServerClient(server.url).fetch_gwc_cache()
+
+        self.assertEqual(catalog.gridsets, ["EPSG:4326", "WebMercatorQuad"])
+        self.assertEqual(catalog.gridsets_count, 2)
+        self.assertFalse(catalog.quota.enabled)
+        self.assertEqual(catalog.quota.quota_bytes, 524288000)
+        self.assertEqual(catalog.quota.used_bytes, 1024)
+        self.assertEqual(catalog.quota.quota_text, "500 МБ")
+        self.assertEqual(
+            [layer.name for layer in catalog.layers],
+            ["gdx2:stl", "topp:states"],
+        )
+        layer, missing = catalog.layers
+        self.assertIn("не найден", missing.error)
+        self.assertEqual(layer.crs, "EPSG:3857")
+        self.assertEqual(
+            layer.bbox,
+            "-20037508.342789, -20037508.342789, "
+            "20037508.342789, 20037508.342789",
+        )
+        self.assertEqual(layer.gridsets_text, "WebMercatorQuad")
+        self.assertEqual(layer.mime_formats_text, "image/png, image/jpeg")
+        self.assertEqual(layer.enabled_text, "Да")
+        self.assertEqual(layer.cache_size_text, "—")
+        self.assertEqual(layer.last_truncate_text, "—")
+        self.assertEqual(len(layer.grid_subsets), 1)
+        subset = layer.grid_subsets[0]
+        self.assertEqual(subset.srs, "EPSG:3857")
+        self.assertEqual(subset.zoom_levels, 2)
+        self.assertEqual(len(subset.extent_coords), 4)
+        self.assertEqual(subset.srs_number, 3857)
+        self.assertEqual(subset.bbox, layer.bbox)
+        self.assertEqual(
+            catalog.warnings,
+            ["Не удалось получить сведения о 1 слоях кэша."],
+        )
+
+        set_language("en")
+        self.assertEqual(catalog.quota.quota_text, "500 MB")
+        self.assertEqual(layer.enabled_text, "Yes")
+        warning = tr_text(catalog.warnings[0])
+        self.assertEqual(warning, "Failed to load details for 1 cache layers.")
+        self.assertNotRegex(warning, "[А-Яа-яЁё]")
+        error = tr_text(missing.error)
+        self.assertNotRegex(error, "[А-Яа-яЁё]")
+
+    def test_fetch_gwc_warnings_for_gridsets_and_quota(self):
+        routes = self._gwc_routes()
+        routes["/geoserver/gwc/rest/gridsets.json"] = (
+            500,
+            "boom",
+            "text/plain",
+        )
+        routes["/geoserver/gwc/rest/diskquota.json"] = (
+            500,
+            "boom",
+            "text/plain",
+        )
+        routes["/geoserver/gwc/rest/gridsets/WebMercatorQuad.json"] = (
+            500,
+            "boom",
+            "text/plain",
+        )
+        server = self._start(routes)
+
+        catalog = GeoServerClient(server.url).fetch_gwc_cache(limit=1)
+
+        self.assertEqual(catalog.total, 2)
+        self.assertEqual(catalog.gridsets, [])
+        self.assertIsNone(catalog.quota.quota_bytes)
+        self.assertEqual(
+            [layer.name for layer in catalog.layers],
+            ["gdx2:stl", "topp:states"],
+        )
+        # gridset detail failure is tolerated and placeholder rows keep names
+        self.assertEqual(catalog.layers[1].gridsets_text, "—")
+        self.assertEqual(catalog.layers[0].gridsets_text, "WebMercatorQuad")
+        self.assertEqual(len(catalog.warnings), 3)
+        set_language("en")
+        for warning in catalog.warnings:
+            self.assertNotRegex(tr_text(warning), "[А-Яа-яЁё]")
+
+    def test_gwc_seed_and_truncate_post(self):
+        server = self._start(
+            {},
+            post_routes={
+                "/geoserver/gwc/rest/seed/gdx2:stl.json": (
+                    200,
+                    "",
+                    "application/json",
+                )
+            },
+        )
+        client = GeoServerClient(server.url)
+
+        result = client.seed_gwc_layer(
+            "gdx2:stl",
+            srs="EPSG:3857",
+            bounds=[1, 2, 3, 4],
+            zoom_start=0,
+            zoom_stop=5,
+            tile_format="image/png",
+            thread_count=4,
+        )
+
+        self.assertIsNone(result)
+        path, payload, content_type = server.post_requests[0]
+        self.assertEqual(path, "/geoserver/gwc/rest/seed/gdx2:stl.json")
+        self.assertEqual(content_type, "application/json")
+        self.assertEqual(
+            payload,
+            {
+                "seedRequest": {
+                    "name": "gdx2:stl",
+                    "type": "seed",
+                    "format": "image/png",
+                    "zoomStart": 0,
+                    "zoomStop": 5,
+                    "threadCount": 4,
+                    "srs": {"number": 3857},
+                    "bounds": {"coords": {"double": [1.0, 2.0, 3.0, 4.0]}},
+                }
+            },
+        )
+
+        result = client.truncate_gwc_layer(
+            "gdx2:stl",
+            srs="EPSG:4326",
+            bounds=None,
+            zoom_start=2,
+            zoom_stop=4,
+            tile_format="image/jpeg",
+        )
+
+        self.assertIsNone(result)
+        _path, truncate_payload, _content_type = server.post_requests[1]
+        self.assertEqual(
+            truncate_payload,
+            {
+                "seedRequest": {
+                    "name": "gdx2:stl",
+                    "type": "truncate",
+                    "format": "image/jpeg",
+                    "zoomStart": 2,
+                    "zoomStop": 4,
+                    "threadCount": 1,
+                    "srs": {"number": 4326},
+                }
+            },
+        )
+
+    def test_gwc_seed_validation_and_http_error(self):
+        server = self._start(
+            {},
+            post_routes={
+                "/geoserver/gwc/rest/seed/gdx2:stl.json": (
+                    500,
+                    "broken",
+                    "text/plain",
+                )
+            },
+        )
+        client = GeoServerClient(server.url)
+
+        with self.assertRaises(ValueError):
+            client.seed_gwc_layer("")
+        with self.assertRaises(ValueError):
+            client.send_gwc_seed_request("gdx2:stl", operation="bogus")
+        with self.assertRaises(GeoServerResponseError) as context:
+            client.seed_gwc_layer("gdx2:stl")
+
+        self.assertIn("HTTP 500", str(context.exception))
+        set_language("en")
+        self.assertEqual(
+            tr_text(str(context.exception)),
+            "The server returned HTTP 500 error. broken",
+        )
+        self.assertNotRegex(tr_text(str(context.exception)), "[А-Яа-яЁё]")
 
 
 if __name__ == "__main__":

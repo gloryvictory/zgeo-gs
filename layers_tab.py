@@ -23,7 +23,9 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from .geoserver_client import LayerInfo
+from .i18n import tr_format, tr_text
 from .layer_export import suggested_filename, write_html, write_xlsx
+from .ui_i18n import mark_dynamic, translate_widget_tree
 
 CONNECTED_COLOR = "#2e9e44"
 ERROR_COLOR = "#d9534f"
@@ -65,6 +67,7 @@ class LayersTab(QWidget):
         self._message = ""
         self._message_color = ""
         self._build_ui()
+        self._update_status()
 
     # ------------------------------------------------------------------ UI
 
@@ -136,6 +139,7 @@ class LayersTab(QWidget):
         self.status_label = QLabel("Слои не загружены.", self)
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setWordWrap(True)
+        mark_dynamic(self.status_label)
         bottom.addWidget(self.status_label, 1)
 
         self.export_button = QPushButton("Экспорт", self)
@@ -151,6 +155,25 @@ class LayersTab(QWidget):
         bottom.addWidget(self.export_button)
 
         layout.addLayout(bottom)
+        translate_widget_tree(self)
+        self._apply_headers()
+
+    def _apply_headers(self) -> None:
+        self.table.setHorizontalHeaderLabels(
+            [tr_text(title) for title, _ in self.COLUMNS]
+        )
+
+    def retranslate_ui(self) -> None:
+        """Мгновенно перевести вкладку без перезагрузки плагина."""
+
+        message = self._message
+        color = self._message_color
+        translate_widget_tree(self)
+        self._apply_headers()
+        self.set_layers(self._layers)
+        self._message = message
+        self._message_color = color
+        self._update_status()
 
     # --------------------------------------------------------------- данные
 
@@ -192,7 +215,7 @@ class LayersTab(QWidget):
                 layer.name,
                 layer.resource_name,
                 layer.workspace,
-                layer.type,
+                tr_text(layer.type),
                 layer.srs,
                 layer.native_srs,
                 layer.title,
@@ -215,13 +238,15 @@ class LayersTab(QWidget):
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, layer)
                     if layer.error:
-                        item.setToolTip(layer.error)
+                        item.setToolTip(tr_text(layer.error))
                         item.setForeground(QColor(ERROR_COLOR))
                 elif column == len(values) - 1:
                     item.setToolTip(
-                        "Слой есть в кэше GeoWebCache (GWC)"
-                        if layer.in_gwc
-                        else "Слоя нет в кэше GeoWebCache (GWC)"
+                        tr_text(
+                            "Слой есть в кэше GeoWebCache (GWC)"
+                            if layer.in_gwc
+                            else "Слоя нет в кэше GeoWebCache (GWC)"
+                        )
                     )
                 self.table.setItem(row, column, item)
         self.table.setSortingEnabled(True)
@@ -283,6 +308,7 @@ class LayersTab(QWidget):
         export_html_action = export_menu.addAction("HTML")
         export_excel_action.triggered.connect(self._export_excel)
         export_html_action.triggered.connect(self._export_html)
+        translate_widget_tree(menu)
         return menu
 
     def _on_context_menu_requested(self, pos) -> None:
@@ -331,12 +357,12 @@ class LayersTab(QWidget):
     def _on_find_clicked(self) -> None:
         if not self.search_edit.text().strip():
             self.search_edit.setFocus()
-            self._set_status("Введите текст для поиска.", MUTED_COLOR)
+            self._set_status(tr_text("Введите текст для поиска."), MUTED_COLOR)
             return
 
         rows = self._visible_rows()
         if not rows:
-            self._set_status("Ничего не найдено.", ERROR_COLOR)
+            self._set_status(tr_text("Ничего не найдено."), ERROR_COLOR)
             return
 
         current = self.table.currentRow()
@@ -352,7 +378,9 @@ class LayersTab(QWidget):
                 item, QAbstractItemView.ScrollHint.PositionAtCenter
             )
         self._set_status(
-            "Найдено: строка {} из {}".format(row + 1, self.table.rowCount()),
+            tr_format(
+                "Найдено: строка {} из {}", row + 1, self.table.rowCount()
+            ),
             MUTED_COLOR,
         )
 
@@ -363,18 +391,18 @@ class LayersTab(QWidget):
         visible = len(self._visible_rows())
 
         if self._loading:
-            self._set_status("Загрузка слоёв…", MUTED_COLOR)
+            self._set_status(tr_text("Загрузка слоёв…"), MUTED_COLOR)
             return
         if total == 0 and not self._message:
-            self._set_status("Слои не загружены.", MUTED_COLOR)
+            self._set_status(tr_text("Слои не загружены."), MUTED_COLOR)
             return
 
-        text = "Слоёв: {}".format(total)
+        text = tr_format("Слоёв: {}", total)
         if visible != total:
-            text += " · показано: {}".format(visible)
+            text += tr_format(" · показано: {}", visible)
         color = ""
         if self._message:
-            text += " · " + self._message
+            text += " · " + tr_text(self._message)
             color = self._message_color
         self._set_status(text, color)
 
@@ -419,19 +447,19 @@ class LayersTab(QWidget):
         if not rows:
             QMessageBox.information(
                 self,
-                "ZGeo-GS — экспорт",
-                "В таблице нет строк для экспорта.",
+                tr_text("ZGeo-GS — экспорт"),
+                tr_text("В таблице нет строк для экспорта."),
             )
             return
 
         if kind == "xlsx":
             file_filter = "Excel (*.xlsx)"
             filename = suggested_filename("xlsx")
-            caption = "Экспорт таблицы слоёв в Excel"
+            caption = tr_text("Экспорт таблицы слоёв в Excel")
         else:
             file_filter = "HTML (*.html)"
             filename = suggested_filename("html")
-            caption = "Экспорт таблицы слоёв в HTML"
+            caption = tr_text("Экспорт таблицы слоёв в HTML")
 
         path, _selected = QFileDialog.getSaveFileName(
             self, caption, filename, file_filter
@@ -447,14 +475,21 @@ class LayersTab(QWidget):
 
         try:
             if kind == "xlsx":
-                write_xlsx(path, headers, rows, sheet_name="Слои")
+                write_xlsx(
+                    path, headers, rows, sheet_name=tr_text("Слои")
+                )
             else:
-                write_html(path, headers, rows, title="Слои GeoServer")
+                write_html(
+                    path,
+                    headers,
+                    rows,
+                    title=tr_text("Слои GeoServer"),
+                )
         except OSError as error:
             QMessageBox.warning(
                 self,
-                "ZGeo-GS — экспорт",
-                "Не удалось сохранить файл:\n{}".format(error),
+                tr_text("ZGeo-GS — экспорт"),
+                tr_format("Не удалось сохранить файл:\n{}", error),
             )
             return
 
@@ -463,6 +498,6 @@ class LayersTab(QWidget):
         )
         QMessageBox.information(
             self,
-            "ZGeo-GS — экспорт",
-            "Файл сохранён:\n{}".format(path),
+            tr_text("ZGeo-GS — экспорт"),
+            tr_format("Файл сохранён:\n{}", path),
         )

@@ -18,6 +18,7 @@ from layer_export import (  # noqa: E402
     write_html,
     write_xlsx,
 )
+from i18n import set_language, tr_text  # noqa: E402
 
 HEADERS = ["Слой", "Тип", "Заметки"]
 ROWS = [
@@ -263,6 +264,51 @@ class HtmlExportTest(unittest.TestCase):
             self.assertIn("Хранилища GeoServer", text)
             self.assertIn("<th>Хранилище</th>", text)
             self.assertIn("PostGIS", text)
+            self.assertIn("строк: 2", text)
+
+
+class LocalizedExportTest(unittest.TestCase):
+    def tearDown(self) -> None:
+        set_language("ru")
+
+    def test_english_exports_defaults_and_lang(self):
+        set_language("en")
+        with tempfile.TemporaryDirectory() as directory:
+            xlsx_path = Path(directory) / "layers.xlsx"
+            write_xlsx(xlsx_path, HEADERS, ROWS)
+            with zipfile.ZipFile(xlsx_path) as archive:
+                workbook = archive.read("xl/workbook.xml").decode("utf-8")
+            self.assertIn('name="Layers"', workbook)
+
+            groups_path = Path(directory) / "groups.xlsx"
+            write_xlsx(
+                groups_path,
+                [tr_text("Группа"), tr_text("Режим")],
+                [["g", "SINGLE"]],
+                sheet_name=tr_text("Группы слоёв"),
+            )
+            with zipfile.ZipFile(groups_path) as archive:
+                groups_book = archive.read("xl/workbook.xml").decode("utf-8")
+                groups_sheet = archive.read(
+                    "xl/worksheets/sheet1.xml"
+                ).decode("utf-8")
+            self.assertIn('name="Layer Groups"', groups_book)
+            self.assertIn(">Group<", groups_sheet)
+            self.assertIn(">Mode<", groups_sheet)
+
+            html_path = Path(directory) / "layers.html"
+            write_html(html_path, HEADERS, ROWS)
+            text = html_path.read_text(encoding="utf-8")
+            self.assertIn('<html lang="en">', text)
+            self.assertIn("<title>GeoServer Layers</title>", text)
+            self.assertRegex(text, r"Generated \d{2}\.\d{2}\.\d{4} .* rows: 2")
+
+        set_language("ru")
+        with tempfile.TemporaryDirectory() as directory:
+            html_path = Path(directory) / "layers.html"
+            write_html(html_path, HEADERS, ROWS, title="Слои GeoServer")
+            text = html_path.read_text(encoding="utf-8")
+            self.assertIn('<html lang="ru">', text)
             self.assertIn("строк: 2", text)
 
 

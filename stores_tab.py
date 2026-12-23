@@ -23,7 +23,9 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from .geoserver_client import StoreInfo
+from .i18n import tr_format, tr_text
 from .layer_export import suggested_filename, write_html, write_xlsx
+from .ui_i18n import mark_dynamic, translate_widget_tree
 
 CONNECTED_COLOR = "#2e9e44"
 ERROR_COLOR = "#d9534f"
@@ -58,6 +60,7 @@ class StoresTab(QWidget):
         self._message = ""
         self._message_color = ""
         self._build_ui()
+        self._update_status()
 
     # ------------------------------------------------------------------ UI
 
@@ -131,6 +134,7 @@ class StoresTab(QWidget):
         self.status_label = QLabel("Хранилища не загружены.", self)
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setWordWrap(True)
+        mark_dynamic(self.status_label)
         bottom.addWidget(self.status_label, 1)
 
         self.export_button = QPushButton("Экспорт", self)
@@ -147,6 +151,25 @@ class StoresTab(QWidget):
         bottom.addWidget(self.export_button)
 
         layout.addLayout(bottom)
+        translate_widget_tree(self)
+        self._apply_headers()
+
+    def _apply_headers(self) -> None:
+        self.table.setHorizontalHeaderLabels(
+            [tr_text(title) for title, _ in self.COLUMNS]
+        )
+
+    def retranslate_ui(self) -> None:
+        """Мгновенно перевести вкладку без перезагрузки плагина."""
+
+        message = self._message
+        color = self._message_color
+        translate_widget_tree(self)
+        self._apply_headers()
+        self.set_stores(self._stores)
+        self._message = message
+        self._message_color = color
+        self._update_status()
 
     # --------------------------------------------------------------- данные
 
@@ -189,7 +212,7 @@ class StoresTab(QWidget):
             values = (
                 store.name,
                 store.workspace_text,
-                store.kind,
+                tr_text(store.kind),
                 store.type,
                 store.enabled_text,
                 store.description,
@@ -207,13 +230,15 @@ class StoresTab(QWidget):
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, store)
                     if store.error:
-                        item.setToolTip(store.error)
+                        item.setToolTip(tr_text(store.error))
                         item.setForeground(QColor(ERROR_COLOR))
                 elif column == 4 and store.enabled is not None:
                     item.setToolTip(
-                        "Хранилище включено"
-                        if store.enabled
-                        else "Хранилище отключено"
+                        tr_text(
+                            "Хранилище включено"
+                            if store.enabled
+                            else "Хранилище отключено"
+                        )
                     )
                 self.table.setItem(row, column, item)
         self.table.setSortingEnabled(True)
@@ -264,12 +289,12 @@ class StoresTab(QWidget):
     def _on_find_clicked(self) -> None:
         if not self.search_edit.text().strip():
             self.search_edit.setFocus()
-            self._set_status("Введите текст для поиска.", MUTED_COLOR)
+            self._set_status(tr_text("Введите текст для поиска."), MUTED_COLOR)
             return
 
         rows = self._visible_rows()
         if not rows:
-            self._set_status("Ничего не найдено.", ERROR_COLOR)
+            self._set_status(tr_text("Ничего не найдено."), ERROR_COLOR)
             return
 
         current = self.table.currentRow()
@@ -285,7 +310,9 @@ class StoresTab(QWidget):
                 item, QAbstractItemView.ScrollHint.PositionAtCenter
             )
         self._set_status(
-            "Найдено: строка {} из {}".format(row + 1, self.table.rowCount()),
+            tr_format(
+                "Найдено: строка {} из {}", row + 1, self.table.rowCount()
+            ),
             MUTED_COLOR,
         )
 
@@ -296,18 +323,18 @@ class StoresTab(QWidget):
         visible = len(self._visible_rows())
 
         if self._loading:
-            self._set_status("Загрузка хранилищ…", MUTED_COLOR)
+            self._set_status(tr_text("Загрузка хранилищ…"), MUTED_COLOR)
             return
         if total == 0 and not self._message:
-            self._set_status("Хранилища не загружены.", MUTED_COLOR)
+            self._set_status(tr_text("Хранилища не загружены."), MUTED_COLOR)
             return
 
-        text = "Хранилищ: {}".format(total)
+        text = tr_format("Хранилищ: {}", total)
         if visible != total:
-            text += " · показано: {}".format(visible)
+            text += tr_format(" · показано: {}", visible)
         color = ""
         if self._message:
-            text += " · " + self._message
+            text += " · " + tr_text(self._message)
             color = self._message_color
         self._set_status(text, color)
 
@@ -327,6 +354,7 @@ class StoresTab(QWidget):
         export_html_action = export_menu.addAction("HTML")
         export_excel_action.triggered.connect(self._export_excel)
         export_html_action.triggered.connect(self._export_html)
+        translate_widget_tree(menu)
         return menu
 
     def _on_context_menu_requested(self, pos) -> None:
@@ -373,19 +401,19 @@ class StoresTab(QWidget):
         if not rows:
             QMessageBox.information(
                 self,
-                "ZGeo-GS — экспорт",
-                "В таблице нет строк для экспорта.",
+                tr_text("ZGeo-GS — экспорт"),
+                tr_text("В таблице нет строк для экспорта."),
             )
             return
 
         if kind == "xlsx":
             file_filter = "Excel (*.xlsx)"
             filename = suggested_filename("xlsx", "stores")
-            caption = "Экспорт таблицы хранилищ в Excel"
+            caption = tr_text("Экспорт таблицы хранилищ в Excel")
         else:
             file_filter = "HTML (*.html)"
             filename = suggested_filename("html", "stores")
-            caption = "Экспорт таблицы хранилищ в HTML"
+            caption = tr_text("Экспорт таблицы хранилищ в HTML")
 
         path, _selected = QFileDialog.getSaveFileName(
             self, caption, filename, file_filter
@@ -405,20 +433,20 @@ class StoresTab(QWidget):
                     path,
                     headers,
                     rows,
-                    sheet_name="Хранилища",
+                    sheet_name=tr_text("Хранилища"),
                 )
             else:
                 write_html(
                     path,
                     headers,
                     rows,
-                    title="Хранилища GeoServer",
+                    title=tr_text("Хранилища GeoServer"),
                 )
         except OSError as error:
             QMessageBox.warning(
                 self,
-                "ZGeo-GS — экспорт",
-                "Не удалось сохранить файл:\n{}".format(error),
+                tr_text("ZGeo-GS — экспорт"),
+                tr_format("Не удалось сохранить файл:\n{}", error),
             )
             return
 
@@ -427,6 +455,6 @@ class StoresTab(QWidget):
         )
         QMessageBox.information(
             self,
-            "ZGeo-GS — экспорт",
-            "Файл сохранён:\n{}".format(path),
+            tr_text("ZGeo-GS — экспорт"),
+            tr_format("Файл сохранён:\n{}", path),
         )

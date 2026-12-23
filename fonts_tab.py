@@ -21,7 +21,9 @@ from qgis.PyQt.QtWidgets import (
     QWidget,
 )
 
+from .i18n import tr_format, tr_text
 from .layer_export import suggested_filename, write_html, write_xlsx
+from .ui_i18n import mark_dynamic, translate_widget_tree
 
 CONNECTED_COLOR = "#2e9e44"
 MUTED_COLOR = "#888888"
@@ -41,6 +43,7 @@ class FontsTab(QWidget):
         self._message = ""
         self._message_color = ""
         self._build_ui()
+        self._update_status()
 
     # ------------------------------------------------------------------ UI
 
@@ -107,6 +110,7 @@ class FontsTab(QWidget):
         self.status_label = QLabel("Шрифты не загружены.", self)
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setWordWrap(True)
+        mark_dynamic(self.status_label)
         bottom.addWidget(self.status_label, 1)
 
         self.export_button = QPushButton("Экспорт", self)
@@ -122,6 +126,25 @@ class FontsTab(QWidget):
         bottom.addWidget(self.export_button)
 
         layout.addLayout(bottom)
+        translate_widget_tree(self)
+        self._apply_headers()
+
+    def _apply_headers(self) -> None:
+        self.table.setHorizontalHeaderLabels(
+            [tr_text(title) for title, _ in self.COLUMNS]
+        )
+
+    def retranslate_ui(self) -> None:
+        """Мгновенно перевести вкладку без перезагрузки плагина."""
+
+        message = self._message
+        color = self._message_color
+        translate_widget_tree(self)
+        self._apply_headers()
+        self.set_fonts(self._fonts)
+        self._message = message
+        self._message_color = color
+        self._update_status()
 
     # --------------------------------------------------------------- данные
 
@@ -219,6 +242,7 @@ class FontsTab(QWidget):
         export_html_action = export_menu.addAction("HTML")
         export_excel_action.triggered.connect(self._export_excel)
         export_html_action.triggered.connect(self._export_html)
+        translate_widget_tree(menu)
         return menu
 
     def _on_context_menu_requested(self, pos) -> None:
@@ -265,19 +289,19 @@ class FontsTab(QWidget):
         if not rows:
             QMessageBox.information(
                 self,
-                "ZGeo-GS — экспорт",
-                "В таблице нет строк для экспорта.",
+                tr_text("ZGeo-GS — экспорт"),
+                tr_text("В таблице нет строк для экспорта."),
             )
             return
 
         if kind == "xlsx":
             file_filter = "Excel (*.xlsx)"
             filename = suggested_filename("xlsx", "fonts")
-            caption = "Экспорт таблицы шрифтов в Excel"
+            caption = tr_text("Экспорт таблицы шрифтов в Excel")
         else:
             file_filter = "HTML (*.html)"
             filename = suggested_filename("html", "fonts")
-            caption = "Экспорт таблицы шрифтов в HTML"
+            caption = tr_text("Экспорт таблицы шрифтов в HTML")
 
         path, _selected = QFileDialog.getSaveFileName(
             self, caption, filename, file_filter
@@ -293,14 +317,18 @@ class FontsTab(QWidget):
 
         try:
             if kind == "xlsx":
-                write_xlsx(path, headers, rows, sheet_name="Шрифты")
+                write_xlsx(
+                    path, headers, rows, sheet_name=tr_text("Шрифты")
+                )
             else:
-                write_html(path, headers, rows, title="Шрифты GeoServer")
+                write_html(
+                    path, headers, rows, title=tr_text("Шрифты GeoServer")
+                )
         except OSError as error:
             QMessageBox.warning(
                 self,
-                "ZGeo-GS — экспорт",
-                "Не удалось сохранить файл:\n{}".format(error),
+                tr_text("ZGeo-GS — экспорт"),
+                tr_format("Не удалось сохранить файл:\n{}", error),
             )
             return
 
@@ -309,8 +337,8 @@ class FontsTab(QWidget):
         )
         QMessageBox.information(
             self,
-            "ZGeo-GS — экспорт",
-            "Файл сохранён:\n{}".format(path),
+            tr_text("ZGeo-GS — экспорт"),
+            tr_format("Файл сохранён:\n{}", path),
         )
 
     # ------------------------------------------------------------ состояние
@@ -320,18 +348,18 @@ class FontsTab(QWidget):
         visible = self._visible_count()
 
         if self._loading:
-            self._set_status("Загрузка шрифтов…", MUTED_COLOR)
+            self._set_status(tr_text("Загрузка шрифтов…"), MUTED_COLOR)
             return
         if total == 0 and not self._message:
-            self._set_status("Шрифты не загружены.", MUTED_COLOR)
+            self._set_status(tr_text("Шрифты не загружены."), MUTED_COLOR)
             return
 
-        text = "Шрифтов: {}".format(total)
+        text = tr_format("Шрифтов: {}", total)
         if visible != total:
-            text += " · показано: {}".format(visible)
+            text += tr_format(" · показано: {}", visible)
         color = ""
         if self._message:
-            text += " · " + self._message
+            text += " · " + tr_text(self._message)
             color = self._message_color
         self._set_status(text, color)
 

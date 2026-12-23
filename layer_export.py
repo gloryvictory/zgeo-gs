@@ -11,7 +11,12 @@ import re
 import zipfile
 from datetime import datetime
 from html import escape as html_escape
-from typing import Sequence
+from typing import Optional, Sequence
+
+try:
+    from .i18n import is_english, tr_format, tr_text
+except ImportError:  # автономный импорт в тестах без пакета
+    from i18n import is_english, tr_format, tr_text
 
 __all__ = ["suggested_filename", "write_html", "write_xlsx"]
 
@@ -164,7 +169,7 @@ def _sheet_xml(
 
 
 def _workbook_xml(sheet_name: str) -> str:
-    raw = _INVALID_XML.sub("", sheet_name or "")[:31] or "Лист1"
+    raw = _INVALID_XML.sub("", sheet_name or "")[:31] or tr_text("Лист1")
     name = html_escape(raw, quote=True)
     return (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -181,10 +186,12 @@ def write_xlsx(
     path: str,
     headers: Sequence[str],
     rows: Sequence[Sequence[str]],
-    sheet_name: str = "Слои",
+    sheet_name: Optional[str] = None,
 ) -> None:
     """Сохранить таблицу в книгу Excel (``.xlsx``)."""
 
+    if sheet_name is None:
+        sheet_name = tr_text("Слои")
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("[Content_Types].xml", _CONTENT_TYPES)
         archive.writestr("_rels/.rels", _ROOT_RELS)
@@ -201,13 +208,15 @@ def write_html(
     path: str,
     headers: Sequence[str],
     rows: Sequence[Sequence[str]],
-    title: str = "Слои GeoServer",
+    title: Optional[str] = None,
 ) -> None:
     """Сохранить таблицу в автономную HTML-страницу."""
 
+    if title is None:
+        title = tr_text("Слои GeoServer")
     parts = [
         "<!DOCTYPE html>",
-        '<html lang="ru">',
+        '<html lang="{}">'.format("en" if is_english() else "ru"),
         "<head>",
         '<meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
@@ -226,8 +235,14 @@ def write_html(
         "</head>",
         "<body>",
         "<h1>{}</h1>".format(html_escape(title)),
-        '<p class="meta">Сформировано {} · строк: {}</p>'.format(
-            datetime.now().strftime("%d.%m.%Y %H:%M:%S"), len(rows)
+        '<p class="meta">{}</p>'.format(
+            html_escape(
+                tr_format(
+                    "Сформировано {} · строк: {}",
+                    datetime.now().strftime("%d.%m.%Y %H:%M:%S"),
+                    len(rows),
+                )
+            )
         ),
         "<table>",
         "<thead><tr>",

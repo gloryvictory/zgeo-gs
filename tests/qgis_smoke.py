@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -30,7 +31,12 @@ spec.loader.exec_module(package)
 from qgis.core import QgsApplication, QgsDataSourceUri  # noqa: E402
 from qgis.gui import QgsStatusBar  # noqa: E402
 from qgis.PyQt.QtCore import QSettings, Qt  # noqa: E402
-from qgis.PyQt.QtWidgets import QMainWindow, QStatusBar  # noqa: E402
+from qgis.PyQt.QtWidgets import (  # noqa: E402
+    QDialog,
+    QMainWindow,
+    QMessageBox,
+    QStatusBar,
+)
 
 app = QgsApplication([], False)
 app.initQgis()
@@ -45,7 +51,13 @@ from zgeo_gs.panel import (  # noqa: E402
 from zgeo_gs.geoserver_client import (  # noqa: E402
     GeoServerClient,
     GeoServerError,
+    GwcCatalog,
+    GwcDiskQuota,
+    GwcGridSubset,
+    GwcLayerInfo,
+    LayerGroupInfo,
     LayerInfo,
+    ResourceInfo,
     StoreCatalog,
     StoreInfo,
     StyleCatalog,
@@ -53,6 +65,8 @@ from zgeo_gs.geoserver_client import (  # noqa: E402
     WorkspaceCatalog,
     WorkspaceInfo,
 )
+from zgeo_gs import gwc_tab as gwc_tab_module  # noqa: E402
+from zgeo_gs.i18n import set_language as set_ui_language  # noqa: E402
 from zgeo_gs.layer_add import (  # noqa: E402
     LayerAddError,
     build_wfs_uri,
@@ -102,8 +116,10 @@ indicator.show()
 settings = QSettings()
 old_server = settings.value("zgeogs/server", None)
 old_login = settings.value("zgeogs/login", None)
+old_language = settings.value("zgeogs/language", None)
 settings.setValue("zgeogs/server", "http://localhost:8080/geoserver")
 settings.setValue("zgeogs/login", "admin")
+settings.setValue("zgeogs/language", "ru")
 
 plugin_version = read_plugin_version()
 assert plugin_version, "версия плагина не прочитана из metadata.txt"
@@ -111,7 +127,7 @@ panel = ZGeoGsPanel(FakeIface(window), window)
 assert panel.windowTitle() == "ZGeo-GS — GeoServer {}".format(
     plugin_version
 ), panel.windowTitle()
-assert panel._tabs.count() == 7
+assert panel._tabs.count() == 10
 assert panel._tabs.tabText(0) == "Соединение"
 assert panel._tabs.tabText(1) == "Информация"
 assert panel._tabs.tabText(2) == "Слои"
@@ -119,6 +135,10 @@ assert panel._tabs.tabText(3) == "Шрифты"
 assert panel._tabs.tabText(4) == "Стили"
 assert panel._tabs.tabText(5) == "Рабочие Области"
 assert panel._tabs.tabText(6) == "Хранилища"
+assert panel._tabs.tabText(7) == "Группы слоёв"
+assert panel._tabs.tabText(8) == "Ресурсы"
+assert panel._tabs.tabText(9) == "Кэш GWC"
+assert panel.language_button.text() == "En/Ru"
 assert panel.server_edit.text() == "http://localhost:8080/geoserver"
 assert panel.login_edit.text() == "admin"
 assert panel.password_edit.text() == "geoserver"
@@ -906,6 +926,471 @@ stores_error_task = StoresTask(
 assert stores_error_task.run() is False
 assert "нет доступа" in stores_error_task.error
 
+# Новые вкладки: «Группы слоёв», «Ресурсы», «Кэш GWC»
+layer_groups_tab = panel.layer_groups_tab
+assert layer_groups_tab.table.columnCount() == 12
+assert layer_groups_tab.search_edit.placeholderText() == (
+    "Быстрый поиск по группам слоёв…"
+)
+layer_group_headers = [
+    layer_groups_tab.table.horizontalHeaderItem(column).text()
+    for column in range(layer_groups_tab.table.columnCount())
+]
+assert layer_group_headers == [
+    "Группа",
+    "Рабочая область",
+    "Режим",
+    "Заголовок",
+    "Слои группы",
+    "Стили группы",
+    "SRS",
+    "BBox",
+    "Опубликована",
+    "Создана",
+    "Изменена",
+    "Описание",
+], layer_group_headers
+assert layer_groups_tab.status_label.text() == "Группы слоёв не загружены."
+assert [
+    action.text()
+    for action in layer_groups_tab.export_button.menu().actions()
+] == ["Excel", "HTML"]
+layer_groups_tab.set_loading(True)
+assert not layer_groups_tab.refresh_button.isEnabled()
+assert not layer_groups_tab.export_button.isEnabled()
+assert layer_groups_tab.status_label.text() == "Загрузка групп слоёв…"
+layer_groups_tab.set_loading(False)
+layer_groups_tab.set_layer_groups(
+    [
+        LayerGroupInfo(
+            name="MyGroup1",
+            workspace="gdx2",
+            mode="SINGLE",
+            title="Group 1",
+            description="About group",
+            layers=["gdx2:field", "gdx2:lu"],
+            styles=["polygon"],
+            crs="EPSG:3857",
+            bbox="-1, -2, 3, 4",
+            advertised=True,
+            created="2024-02-01",
+            modified="2024-02-02",
+        ),
+        LayerGroupInfo(
+            name="MyGroup2",
+            workspace="gdx2",
+            error=(
+                "REST-ресурс не найден (HTTP 404). "
+                "Проверьте адрес и контекст GeoServer."
+            ),
+        ),
+    ]
+)
+assert layer_groups_tab.table.rowCount() == 2
+layer_group_rows = {
+    layer_groups_tab.table.item(row, 0).text(): [
+        layer_groups_tab.table.item(row, column).text()
+        for column in range(layer_groups_tab.table.columnCount())
+    ]
+    for row in range(layer_groups_tab.table.rowCount())
+}
+assert layer_group_rows["MyGroup1"] == [
+    "MyGroup1",
+    "gdx2",
+    "SINGLE",
+    "Group 1",
+    "gdx2:field, gdx2:lu",
+    "polygon",
+    "EPSG:3857",
+    "-1, -2, 3, 4",
+    "Да",
+    "2024-02-01",
+    "2024-02-02",
+    "About group",
+], layer_group_rows["MyGroup1"]
+assert layer_group_rows["MyGroup2"][8] == "—"
+group_error_row = next(
+    row
+    for row in range(layer_groups_tab.table.rowCount())
+    if layer_groups_tab.table.item(row, 0).text() == "MyGroup2"
+)
+assert "не найден" in layer_groups_tab.table.item(
+    group_error_row, 0
+).toolTip()
+assert "Групп слоёв: 2" in layer_groups_tab.status_label.text()
+layer_groups_tab.search_edit.setText("mygroup1")
+visible_group_rows = layer_groups_tab._visible_rows()
+assert len(visible_group_rows) == 1, visible_group_rows
+assert "показано: 1" in layer_groups_tab.status_label.text()
+layer_groups_tab._on_find_clicked()
+assert layer_groups_tab.table.currentRow() == visible_group_rows[0]
+captured_group_exports = []
+original_group_export = layer_groups_tab._export
+layer_groups_tab._export = lambda kind: captured_group_exports.append(kind)
+try:
+    groups_context = layer_groups_tab._create_context_menu()
+    groups_top = groups_context.actions()
+    assert [action.text() for action in groups_top] == ["Экспорт"]
+    groups_actions = groups_top[0].menu().actions()
+    assert [action.text() for action in groups_actions] == ["Excel", "HTML"]
+    for action in groups_actions:
+        action.trigger()
+finally:
+    layer_groups_tab._export = original_group_export
+assert captured_group_exports == ["xlsx", "html"]
+layer_groups_tab.search_edit.clear()
+assert len(layer_groups_tab._table_data()[1]) == 2
+layer_group_refresh = []
+layer_groups_tab.refresh_requested.connect(
+    lambda: layer_group_refresh.append(True)
+)
+layer_groups_tab.refresh_button.click()
+assert layer_group_refresh == [True]
+
+resources_tab = panel.resources_tab
+assert resources_tab.table.columnCount() == 15
+assert resources_tab.search_edit.placeholderText() == (
+    "Быстрый поиск по ресурсам…"
+)
+resource_headers = [
+    resources_tab.table.horizontalHeaderItem(column).text()
+    for column in range(resources_tab.table.columnCount())
+]
+assert resource_headers == [
+    "Ресурс",
+    "Рабочая область",
+    "Хранилище",
+    "Вид",
+    "Нативное имя",
+    "Заголовок",
+    "Тип",
+    "SRS",
+    "BBox",
+    "Атрибутов",
+    "Размерность",
+    "Параметры",
+    "Включён",
+    "Опубликован",
+    "Изменён",
+], resource_headers
+assert resources_tab.status_label.text() == "Ресурсы не загружены."
+resources_tab.set_loading(True)
+assert not resources_tab.refresh_button.isEnabled()
+assert not resources_tab.export_button.isEnabled()
+assert resources_tab.status_label.text() == "Загрузка ресурсов…"
+resources_tab.set_loading(False)
+resources_tab.set_resources(
+    [
+        ResourceInfo(
+            name="gdx2:field",
+            workspace="gdx2",
+            store="gdx2db",
+            kind="Тип объектов",
+            native_name="field",
+            title="Field parcels",
+            type="MultiPolygon",
+            srs="EPSG:3857",
+            bbox="-1, -2, 3, 4",
+            attributes_count=16,
+            enabled=True,
+            advertised=False,
+            modified="2024-03-01",
+        ),
+        ResourceInfo(
+            name="dem",
+            workspace="gdx2",
+            store="rasters",
+            kind="Покрытие",
+            native_name="dem_tif",
+            title="Elevation",
+            type="GeoTIFF",
+            srs="EPSG:4326",
+            bbox="1, 2, 3, 4",
+            dimension_names=["RED"],
+            parameters=["InputTransparentColor=000000"],
+            enabled=True,
+            modified="2024-03-02",
+        ),
+    ]
+)
+assert resources_tab.table.rowCount() == 2
+resource_rows = {
+    resources_tab.table.item(row, 0).text(): [
+        resources_tab.table.item(row, column).text()
+        for column in range(resources_tab.table.columnCount())
+    ]
+    for row in range(resources_tab.table.rowCount())
+}
+assert resource_rows["gdx2:field"] == [
+    "gdx2:field",
+    "gdx2",
+    "gdx2db",
+    "Тип объектов",
+    "field",
+    "Field parcels",
+    "MultiPolygon",
+    "EPSG:3857",
+    "-1, -2, 3, 4",
+    "16",
+    "—",
+    "—",
+    "Да",
+    "Нет",
+    "2024-03-01",
+], resource_rows["gdx2:field"]
+assert resource_rows["dem"][3] == "Покрытие"
+assert resource_rows["dem"][10] == "1: RED"
+assert resource_rows["dem"][11] == "InputTransparentColor=000000"
+assert "Ресурсов: 2" in resources_tab.status_label.text()
+resources_tab.search_edit.setText("Покрытие")
+visible_resource_rows = resources_tab._visible_rows()
+assert len(visible_resource_rows) == 1, visible_resource_rows
+assert "показано: 1" in resources_tab.status_label.text()
+resources_tab._on_find_clicked()
+assert resources_tab.table.currentRow() == visible_resource_rows[0]
+resources_tab.search_edit.clear()
+assert len(resources_tab._table_data()[1]) == 2
+
+catalog = GwcCatalog(
+    layers=[
+        GwcLayerInfo(
+            name="gdx2:stl",
+            workspace="gdx2",
+            enabled=True,
+            grid_subsets=[
+                GwcGridSubset(
+                    gridset_name="WebMercatorQuad",
+                    srs="EPSG:3857",
+                    srs_number=3857,
+                    extent_coords=[-1.0, -2.0, 3.0, 4.0],
+                    bbox="-1, -2, 3, 4",
+                    zoom_levels=3,
+                )
+            ],
+            crs="EPSG:3857",
+            bbox="-1, -2, 3, 4",
+            bbox_coords=[-1.0, -2.0, 3.0, 4.0],
+            srs_number=3857,
+            mime_formats=["image/png", "image/jpeg"],
+        ),
+        GwcLayerInfo(
+            name="topp:states",
+            workspace="topp",
+            error=(
+                "GWC-ресурс не найден (HTTP 404). "
+                "Проверьте адрес и контекст GeoServer."
+            ),
+        ),
+    ],
+    gridsets=["WebMercatorQuad"],
+    quota=GwcDiskQuota(
+        enabled=False, quota_bytes=524288000, used_bytes=1024
+    ),
+)
+gwc_tab = panel.gwc_tab
+assert gwc_tab.table.columnCount() == 9
+assert gwc_tab.search_edit.placeholderText() == (
+    "Быстрый поиск по слоям кэша…"
+)
+gwc_headers = [
+    gwc_tab.table.horizontalHeaderItem(column).text()
+    for column in range(gwc_tab.table.columnCount())
+]
+assert gwc_headers == [
+    "Слой кэша",
+    "Рабочая область",
+    "Gridsets",
+    "SRS",
+    "BBox",
+    "MIME-форматы",
+    "Включён",
+    "Размер кэша",
+    "Последняя очистка",
+], gwc_headers
+assert gwc_tab.summary_label.text() == "Кэш GWC не загружен."
+assert gwc_tab.status_label.text() == "Кэш GWC не загружен."
+gwc_tab.set_loading(True)
+assert not gwc_tab.refresh_button.isEnabled()
+assert not gwc_tab.export_button.isEnabled()
+assert gwc_tab.summary_label.text() == "Загрузка данных кэша GWC…"
+assert gwc_tab.status_label.text() == "Загрузка данных кэша GWC…"
+gwc_tab.set_loading(False)
+gwc_tab.set_gwc(catalog)
+assert gwc_tab.summary_label.text() == (
+    "Слоёв кэша: 2 · Gridsets: 1 · Квота диска: 500 МБ (выключена)"
+), gwc_tab.summary_label.text()
+assert gwc_tab.table.rowCount() == 2
+gwc_rows = {
+    gwc_tab.table.item(row, 0).text(): [
+        gwc_tab.table.item(row, column).text()
+        for column in range(gwc_tab.table.columnCount())
+    ]
+    for row in range(gwc_tab.table.rowCount())
+}
+assert gwc_rows["gdx2:stl"] == [
+    "gdx2:stl",
+    "gdx2",
+    "WebMercatorQuad",
+    "EPSG:3857",
+    "-1, -2, 3, 4",
+    "image/png, image/jpeg",
+    "Да",
+    "—",
+    "—",
+], gwc_rows["gdx2:stl"]
+assert gwc_rows["topp:states"][2:] == ["—"] * 7
+assert "Слоёв кэша: 2" in gwc_tab.status_label.text()
+
+gwc_layer = catalog.layers[0]
+seed_dialog = gwc_tab_module.SeedCacheDialog(gwc_layer)
+assert seed_dialog.windowTitle() == "Seed кэша слоя"
+assert seed_dialog.gridset_combo.currentText() == "WebMercatorQuad"
+assert seed_dialog.srs_label.text() == "EPSG:3857"
+assert seed_dialog.bbox_label.text() == "-1, -2, 3, 4"
+assert seed_dialog.format_combo.currentText() == "image/png"
+seed_values = seed_dialog.values()
+assert seed_values["subset"] is gwc_layer.grid_subsets[0]
+assert seed_values["zoom_start"] == 0
+assert seed_values["zoom_stop"] == 2
+assert seed_values["thread_count"] == 2
+seed_dialog.deleteLater()
+
+gdx2_row = next(
+    row
+    for row in range(gwc_tab.table.rowCount())
+    if gwc_tab.table.item(row, 0).text() == "gdx2:stl"
+)
+gwc_tab.table.selectRow(gdx2_row)
+gwc_context = gwc_tab._create_context_menu()
+gwc_top_actions = gwc_context.actions()
+assert [action.text() for action in gwc_top_actions] == [
+    "Очистить кэш слоя",
+    "Seed кэша…",
+    "Экспорт",
+], [action.text() for action in gwc_top_actions]
+assert [
+    action.text() for action in gwc_top_actions[2].menu().actions()
+] == ["Excel", "HTML"]
+
+class FakeGwcClient:
+    def __init__(self, fail=False):
+        self.calls = []
+        self.fail = fail
+
+    def truncate_gwc_layer(self, layer_name, **kwargs):
+        self.calls.append(("truncate", layer_name, kwargs))
+        if self.fail:
+            raise GeoServerError("Сервер вернул ошибку HTTP 500.")
+        return None
+
+    def seed_gwc_layer(self, layer_name, **kwargs):
+        self.calls.append(("seed", layer_name, kwargs))
+        if self.fail:
+            raise GeoServerError("Сервер вернул ошибку HTTP 500.")
+        return None
+
+
+class FakeSeedDialog:
+    def __init__(self, layer, parent=None):
+        self.layer = layer
+        self.parent = parent
+
+    def exec(self):
+        return QDialog.DialogCode.Accepted
+
+    def values(self):
+        return {
+            "subset": self.layer.grid_subsets[0],
+            "tile_format": "image/jpeg",
+            "zoom_start": 1,
+            "zoom_stop": 2,
+            "thread_count": 4,
+        }
+
+
+message_boxes = []
+original_question = QMessageBox.question
+original_information = QMessageBox.information
+original_warning = QMessageBox.warning
+
+
+def fake_question(*args, **kwargs):
+    message_boxes.append(("question", args[1], args[2]))
+    return QMessageBox.StandardButton.Yes
+
+
+def fake_information(*args, **kwargs):
+    message_boxes.append(("information", args[1], args[2]))
+    return QMessageBox.StandardButton.Ok
+
+
+def fake_warning(*args, **kwargs):
+    message_boxes.append(("warning", args[1], args[2]))
+    return QMessageBox.StandardButton.Ok
+
+
+try:
+    QMessageBox.question = fake_question
+    QMessageBox.information = fake_information
+    QMessageBox.warning = fake_warning
+    fake_gwc = FakeGwcClient()
+    gwc_tab.set_client(fake_gwc)
+    gwc_tab._truncate_layer(gwc_layer)
+    assert fake_gwc.calls == [
+        (
+            "truncate",
+            "gdx2:stl",
+            {
+                "srs": "EPSG:3857",
+                "bounds": [-1.0, -2.0, 3.0, 4.0],
+                "zoom_start": 0,
+                "zoom_stop": 2,
+                "tile_format": "image/png",
+            },
+        )
+    ], fake_gwc.calls
+    assert gwc_layer.last_truncate
+    assert "Кэш слоя «gdx2:stl» очищен." in gwc_tab.status_label.text()
+    assert message_boxes[-1][0] == "information"
+    assert "очищен" in message_boxes[-1][2]
+
+    original_dialog = gwc_tab_module.SeedCacheDialog
+    gwc_tab_module.SeedCacheDialog = FakeSeedDialog
+    try:
+        gwc_tab._seed_layer(gwc_layer)
+    finally:
+        gwc_tab_module.SeedCacheDialog = original_dialog
+    assert fake_gwc.calls[-1] == (
+        "seed",
+        "gdx2:stl",
+        {
+            "srs": "EPSG:3857",
+            "bounds": [-1.0, -2.0, 3.0, 4.0],
+            "zoom_start": 1,
+            "zoom_stop": 2,
+            "tile_format": "image/jpeg",
+            "thread_count": 4,
+        },
+    ), fake_gwc.calls
+    assert "Seed кэша запущен для слоя «gdx2:stl»." in (
+        gwc_tab.status_label.text()
+    )
+    assert message_boxes[-1][0] == "information"
+
+    failing_gwc = FakeGwcClient(fail=True)
+    gwc_tab.set_client(failing_gwc)
+    gwc_tab._truncate_layer(gwc_layer)
+    assert "Не удалось очистить кэш слоя «gdx2:stl»: " in (
+        gwc_tab.status_label.text()
+    )
+    assert message_boxes[-1][0] == "warning"
+    assert "Не удалось очистить кэш слоя" in message_boxes[-1][2]
+    gwc_tab.set_client(None)
+finally:
+    QMessageBox.question = original_question
+    QMessageBox.information = original_information
+    QMessageBox.warning = original_warning
+
 # Контекстное меню «Добавить» → «Как WMS» / «Как WFS» / «Как WMTS»
 menu_tab = LayersTab(window)
 vector_layer = LayerInfo(
@@ -1042,6 +1527,202 @@ except LayerAddError as error:
 
 menu_tab.deleteLater()
 
+# Мгновенное переключение языка En/Ru без перезагрузки плагина
+language_events = []
+panel.language_changed.connect(
+    lambda language: language_events.append(language)
+)
+panel.language_button.click()
+assert language_events == ["en"], language_events
+assert panel._tabs.tabText(0) == "Connection"
+assert panel._tabs.tabText(1) == "Information"
+assert panel._tabs.tabText(2) == "Layers"
+assert panel._tabs.tabText(3) == "Fonts"
+assert panel._tabs.tabText(4) == "Styles"
+assert panel._tabs.tabText(5) == "Workspaces"
+assert panel._tabs.tabText(6) == "Stores"
+assert panel._tabs.tabText(7) == "Layer Groups"
+assert panel._tabs.tabText(8) == "Resources"
+assert panel._tabs.tabText(9) == "GWC Cache"
+assert (
+    panel.language_button.toolTip()
+    == "Current language: English. Click for Russian."
+), panel.language_button.toolTip()
+assert panel.connect_button.text() == "Connect"
+assert layers_tab.find_button.text() == "Find"
+assert layers_tab.refresh_button.text() == "Refresh"
+assert layers_tab.export_button.text() == "Export"
+assert layers_tab.search_edit.placeholderText() == (
+    "Quick search in layers…"
+)
+assert [
+    action.text() for action in layers_tab.export_button.menu().actions()
+] == ["Excel", "HTML"]
+english_layer_headers = [
+    layers_tab.table.horizontalHeaderItem(column).text()
+    for column in range(layers_tab.table.columnCount())
+]
+for expected in (
+    "Layer",
+    "Name",
+    "Native SRS",
+    "Native name",
+    "DB type",
+    "Host",
+    "Port",
+    "Database",
+    "Schema",
+    "DB user",
+    "GWC",
+):
+    assert expected in english_layer_headers, (
+        expected,
+        english_layer_headers,
+    )
+english_gwc_values = {
+    layers_tab.table.item(row, 0).text(): layers_tab.table.item(
+        row, english_layer_headers.index("GWC")
+    ).text()
+    for row in range(layers_tab.table.rowCount())
+}
+assert english_gwc_values == {
+    "gdx2:field": "Yes",
+    "topp:states": "No",
+}, english_gwc_values
+assert "Layers: 2" in layers_tab.status_label.text(), (
+    layers_tab.status_label.text()
+)
+assert fonts_tab.search_edit.placeholderText() == (
+    "Quick search in fonts…"
+)
+assert fonts_tab.refresh_button.text() == "Refresh"
+assert styles_tab.search_edit.placeholderText() == (
+    "Quick search in styles…"
+)
+assert workspaces_tab.search_edit.placeholderText() == (
+    "Quick search in workspaces…"
+)
+assert stores_tab.search_edit.placeholderText() == (
+    "Quick search in stores…"
+)
+assert layer_groups_tab.search_edit.placeholderText() == (
+    "Quick search in layer groups…"
+)
+assert layer_groups_tab.refresh_button.text() == "Refresh"
+assert layer_groups_tab.table.horizontalHeaderItem(0).text() == "Group"
+assert layer_groups_tab.table.horizontalHeaderItem(4).text() == (
+    "Group layers"
+)
+group1_row = next(
+    row
+    for row in range(layer_groups_tab.table.rowCount())
+    if layer_groups_tab.table.item(row, 0).text() == "MyGroup1"
+)
+assert layer_groups_tab.table.item(group1_row, 8).text() == "Yes"
+assert "Layer groups: 2" in layer_groups_tab.status_label.text(), (
+    layer_groups_tab.status_label.text()
+)
+assert resources_tab.search_edit.placeholderText() == (
+    "Quick search in resources…"
+)
+assert resources_tab.table.horizontalHeaderItem(0).text() == "Resource"
+assert resources_tab.table.horizontalHeaderItem(3).text() == "Kind"
+resource_field_row = next(
+    row
+    for row in range(resources_tab.table.rowCount())
+    if resources_tab.table.item(row, 0).text() == "gdx2:field"
+)
+assert resources_tab.table.item(resource_field_row, 3).text() == (
+    "Feature type"
+)
+assert resources_tab.table.item(resource_field_row, 12).text() == "Yes"
+assert "Resources: 2" in resources_tab.status_label.text(), (
+    resources_tab.status_label.text()
+)
+assert gwc_tab.search_edit.placeholderText() == (
+    "Quick search in cache layers…"
+)
+assert gwc_tab.table.horizontalHeaderItem(0).text() == "Cache layer"
+assert gwc_tab.table.horizontalHeaderItem(5).text() == "MIME formats"
+assert gwc_tab.table.horizontalHeaderItem(6).text() == "Enabled"
+assert gwc_tab.table.horizontalHeaderItem(7).text() == "Cache size"
+assert gwc_tab.table.horizontalHeaderItem(8).text() == "Last truncate"
+assert gwc_tab.summary_label.text() == (
+    "Tile layers: 2 · Gridsets: 1 · Disk quota: 500 MB (disabled)"
+), gwc_tab.summary_label.text()
+assert "Failed to clear cache for layer “gdx2:stl”:" in (
+    gwc_tab.status_label.text()
+), gwc_tab.status_label.text()
+assert not re.search(
+    "[А-Яа-яЁё]", gwc_tab.status_label.text()
+), gwc_tab.status_label.text()
+assert "Tile layers: 2" in gwc_tab.status_label.text()
+gwc_tab.table.selectRow(
+    next(
+        row
+        for row in range(gwc_tab.table.rowCount())
+        if gwc_tab.table.item(row, 0).text() == "gdx2:stl"
+    )
+)
+english_gwc_menu = gwc_tab._create_context_menu()
+assert [action.text() for action in english_gwc_menu.actions()] == [
+    "Clear layer cache",
+    "Seed cache…",
+    "Export",
+]
+assert [
+    action.text()
+    for action in english_gwc_menu.actions()[2].menu().actions()
+] == ["Excel", "HTML"]
+english_groups_menu = layer_groups_tab._create_context_menu()
+assert [action.text() for action in english_groups_menu.actions()] == [
+    "Export"
+]
+assert [
+    action.text()
+    for action in english_groups_menu.actions()[0].menu().actions()
+] == ["Excel", "HTML"]
+assert "Not connected" in panel.connection_status.text(), (
+    panel.connection_status.text()
+)
+assert not re.search(
+    "[А-Яа-яЁё]", panel.connection_status.text()
+), panel.connection_status.text()
+info_text = panel.info_view.toPlainText()
+assert "First connect to the GeoServer server" in info_text, info_text
+assert not re.search("[А-Яа-яЁё]", info_text), info_text
+
+panel.language_button.click()
+assert language_events == ["en", "ru"], language_events
+assert panel._tabs.tabText(0) == "Соединение"
+assert panel._tabs.tabText(7) == "Группы слоёв"
+assert panel._tabs.tabText(8) == "Ресурсы"
+assert panel._tabs.tabText(9) == "Кэш GWC"
+assert panel.language_button.text() == "En/Ru"
+assert (
+    panel.language_button.toolTip()
+    == "Текущий язык: Русский. Нажмите для English."
+), panel.language_button.toolTip()
+assert panel.connect_button.text() == "Соединить"
+assert layers_tab.search_edit.placeholderText() == "Быстрый поиск по слоям…"
+assert "Слоёв: 2" in layers_tab.status_label.text(), (
+    layers_tab.status_label.text()
+)
+assert layer_groups_tab.table.horizontalHeaderItem(0).text() == "Группа"
+assert "Групп слоёв: 2" in layer_groups_tab.status_label.text(), (
+    layer_groups_tab.status_label.text()
+)
+assert resources_tab.table.horizontalHeaderItem(0).text() == "Ресурс"
+assert "Ресурсов: 2" in resources_tab.status_label.text(), (
+    resources_tab.status_label.text()
+)
+assert gwc_tab.summary_label.text() == (
+    "Слоёв кэша: 2 · Gridsets: 1 · Квота диска: 500 МБ (выключена)"
+), gwc_tab.summary_label.text()
+assert "Не удалось очистить кэш слоя «gdx2:stl»:" in (
+    gwc_tab.status_label.text()
+), gwc_tab.status_label.text()
+
 panel.show()
 window.show()
 app.processEvents()
@@ -1059,6 +1740,12 @@ if old_login is None:
     settings.remove("zgeogs/login")
 else:
     settings.setValue("zgeogs/login", old_login)
+if old_language is None:
+    settings.remove("zgeogs/language")
+    set_ui_language("ru")
+else:
+    settings.setValue("zgeogs/language", old_language)
+    set_ui_language(str(old_language))
 
 # Версия плагина отображается в заголовке панели, а не главного окна QGIS
 assert panel.windowTitle() == "ZGeo-GS — GeoServer {}".format(
@@ -1070,6 +1757,24 @@ title_window.setWindowTitle("QGIS — тест")
 title_plugin = ZGeoGsPlugin(FakeIface(title_window))
 title_plugin.initGui()
 assert title_window.windowTitle() == "QGIS — тест", title_window.windowTitle()
+assert title_plugin.action is not None
+title_plugin._on_language_changed("en")
+assert title_plugin.action.toolTip() == (
+    "ZGeo-GS — connect to GeoServer via REST API"
+), title_plugin.action.toolTip()
+assert title_plugin.action.statusTip() == "Open the ZGeo-GS panel"
+assert title_plugin.status_indicator is not None
+assert title_plugin.status_indicator.toolTip() == (
+    "No connection to GeoServer"
+), title_plugin.status_indicator.toolTip()
+title_plugin._on_language_changed("ru")
+assert title_plugin.action.toolTip() == (
+    "ZGeo-GS — подключение к GeoServer по REST API"
+), title_plugin.action.toolTip()
+assert title_plugin.action.statusTip() == "Открыть панель ZGeo-GS"
+assert title_plugin.status_indicator.toolTip() == (
+    "Нет соединения с GeoServer"
+), title_plugin.status_indicator.toolTip()
 title_window.setWindowTitle("Проект — QGIS")
 app.processEvents()
 assert title_window.windowTitle() == "Проект — QGIS", (

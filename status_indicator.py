@@ -6,6 +6,8 @@ from qgis.PyQt.QtCore import QPointF, QSize, Qt
 from qgis.PyQt.QtGui import QColor, QFontMetrics, QPainter, QPalette
 from qgis.PyQt.QtWidgets import QSizePolicy, QWidget
 
+from .i18n import tr_format, tr_text
+
 CONNECTED_COLOR = QColor("#2e9e44")
 DISCONNECTED_COLOR = QColor("#d9534f")
 
@@ -25,7 +27,26 @@ class StatusIndicator(QWidget):
         self.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
         )
-        self.setToolTip("Нет соединения с GeoServer")
+        self._update_tooltip()
+        self.update()
+
+    def _update_tooltip(self) -> None:
+        if self._connected:
+            if self._server:
+                tooltip = tr_format(
+                    "Подключено к GeoServer: {}", self._server
+                )
+            else:
+                tooltip = tr_text("Подключено к GeoServer")
+        else:
+            tooltip = tr_text("Нет соединения с GeoServer")
+        self.setToolTip(tooltip)
+
+    def retranslate(self) -> None:
+        """Обновить подпись и подсказку после смены языка."""
+
+        self._update_tooltip()
+        self.updateGeometry()
         self.update()
 
     def set_state(self, connected: bool, server: str = "") -> None:
@@ -33,20 +54,14 @@ class StatusIndicator(QWidget):
 
         self._connected = bool(connected)
         self._server = (server or "").strip()
-        if self._connected:
-            if self._server:
-                self.setToolTip("Подключено к GeoServer: " + self._server)
-            else:
-                self.setToolTip("Подключено к GeoServer")
-        else:
-            self.setToolTip("Нет соединения с GeoServer")
+        self._update_tooltip()
         self.update()
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
         metrics = QFontMetrics(self.font())
         width = max(
-            metrics.horizontalAdvance(TEXT_CONNECTED),
-            metrics.horizontalAdvance(TEXT_DISCONNECTED),
+            metrics.horizontalAdvance(tr_text(TEXT_CONNECTED)),
+            metrics.horizontalAdvance(tr_text(TEXT_DISCONNECTED)),
         )
         return QSize(width + 30, 20)
 
@@ -62,7 +77,7 @@ class StatusIndicator(QWidget):
         painter.setBrush(CONNECTED_COLOR if self._connected else DISCONNECTED_COLOR)
         painter.drawEllipse(center, diameter / 2.0, diameter / 2.0)
 
-        text = TEXT_CONNECTED if self._connected else TEXT_DISCONNECTED
+        text = tr_text(TEXT_CONNECTED if self._connected else TEXT_DISCONNECTED)
         painter.setPen(self.palette().color(QPalette.ColorRole.WindowText))
         text_rect = self.rect().adjusted(int(margin + diameter + 6), 0, 0, 0)
         painter.drawText(

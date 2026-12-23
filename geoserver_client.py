@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import re
 import socket
 from concurrent.futures import ThreadPoolExecutor
@@ -18,6 +19,11 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
+
+try:
+    from .i18n import format_bytes, tr_text
+except ImportError:  # автономный импорт в тестах без пакета
+    from i18n import format_bytes, tr_text
 
 DEFAULT_SERVER = "http://localhost:8080/geoserver"
 DEFAULT_LOGIN = "admin"
@@ -48,6 +54,14 @@ WORKSPACE_STORE_FIELDS = (
 # Хранилища всех видов и ограничение на сбор подробностей.
 MAX_STORE_DETAILS = 300
 STORE_DETAIL_WORKERS = 8
+# Группы слоёв, ресурсы (типы объектов и покрытия) и кэш GeoWebCache.
+MAX_LAYER_GROUP_DETAILS = 300
+LAYER_GROUP_DETAIL_WORKERS = 8
+MAX_RESOURCE_DETAILS = 300
+RESOURCE_DETAIL_WORKERS = 8
+MAX_GWC_DETAILS = 300
+GWC_DETAIL_WORKERS = 8
+
 STORE_KINDS = (
     ("data", "datastores", "dataStores", "dataStore", "Хранилище данных"),
     (
@@ -59,6 +73,29 @@ STORE_KINDS = (
     ),
     ("wms", "wmsstores", "wmsStores", "wmsStore", "WMS-хранилище"),
     ("wmts", "wmtsstores", "wmtsStores", "wmtsStore", "WMTS-хранилище"),
+)
+
+RESOURCE_KINDS = (
+    (
+        "feature",
+        "datastores",
+        "dataStores",
+        "dataStore",
+        "featuretypes.json",
+        "featureTypes",
+        "featureType",
+        "Тип объектов",
+    ),
+    (
+        "coverage",
+        "coveragestores",
+        "coverageStores",
+        "coverageStore",
+        "coverages.json",
+        "coverages",
+        "coverage",
+        "Покрытие",
+    ),
 )
 
 
@@ -148,7 +185,7 @@ class LayerInfo:
     def gwc_text(self) -> str:
         """Наличие слоя в кэше GeoWebCache: «Да» или «Нет»."""
 
-        return "Да" if self.in_gwc else "Нет"
+        return tr_text("Да" if self.in_gwc else "Нет")
 
 
 @dataclass
@@ -207,7 +244,7 @@ class WorkspaceInfo:
 
         if self.isolated is None:
             return "—"
-        return "Да" if self.isolated else "Нет"
+        return tr_text("Да" if self.isolated else "Нет")
 
     @staticmethod
     def _stores_text(names: List[str]) -> str:
@@ -264,7 +301,7 @@ class StoreInfo:
 
         if self.enabled is None:
             return "—"
-        return "Да" if self.enabled else "Нет"
+        return tr_text("Да" if self.enabled else "Нет")
 
     @property
     def workspace_text(self) -> str:
@@ -278,6 +315,232 @@ class StoreCatalog:
     stores: List[StoreInfo] = field(default_factory=list)
     total: int = 0
     warnings: List[str] = field(default_factory=list)
+
+
+@dataclass
+class LayerGroupInfo:
+    """Сведения об одной группе слоёв GeoServer."""
+
+    name: str
+    workspace: str = ""
+    mode: str = ""
+    title: str = ""
+    description: str = ""
+    layers: List[str] = field(default_factory=list)
+    styles: List[str] = field(default_factory=list)
+    crs: str = ""
+    bbox: str = ""
+    advertised: Optional[bool] = None
+    created: str = ""
+    modified: str = ""
+    error: str = ""
+
+    @property
+    def workspace_text(self) -> str:
+        return self.workspace or "—"
+
+    @property
+    def layers_text(self) -> str:
+        return ", ".join(self.layers) if self.layers else "—"
+
+    @property
+    def styles_text(self) -> str:
+        return ", ".join(self.styles) if self.styles else "—"
+
+    @property
+    def advertised_text(self) -> str:
+        if self.advertised is None:
+            return "—"
+        return tr_text("Да" if self.advertised else "Нет")
+
+
+@dataclass
+class LayerGroupCatalog:
+    """Результат загрузки групп слоёв через REST API."""
+
+    groups: List[LayerGroupInfo] = field(default_factory=list)
+    total: int = 0
+    warnings: List[str] = field(default_factory=list)
+
+
+@dataclass
+class ResourceInfo:
+    """Сведения о типе объектов или покрытии GeoServer."""
+
+    name: str
+    workspace: str = ""
+    store: str = ""
+    kind: str = ""
+    native_name: str = ""
+    title: str = ""
+    type: str = ""
+    srs: str = ""
+    bbox: str = ""
+    attributes_count: Optional[int] = None
+    dimension_names: List[str] = field(default_factory=list)
+    parameters: List[str] = field(default_factory=list)
+    enabled: Optional[bool] = None
+    advertised: Optional[bool] = None
+    modified: str = ""
+    error: str = ""
+
+    @property
+    def kind_text(self) -> str:
+        return tr_text(self.kind)
+
+    @property
+    def enabled_text(self) -> str:
+        if self.enabled is None:
+            return "—"
+        return tr_text("Да" if self.enabled else "Нет")
+
+    @property
+    def advertised_text(self) -> str:
+        if self.advertised is None:
+            return "—"
+        return tr_text("Да" if self.advertised else "Нет")
+
+    @property
+    def attributes_text(self) -> str:
+        if self.attributes_count is None:
+            return "—"
+        return str(self.attributes_count)
+
+    @property
+    def dimensions_text(self) -> str:
+        if not self.dimension_names:
+            return "—"
+        return "{}: {}".format(
+            len(self.dimension_names), ", ".join(self.dimension_names)
+        )
+
+    @property
+    def parameters_text(self) -> str:
+        return ", ".join(self.parameters) if self.parameters else "—"
+
+
+@dataclass
+class ResourceCatalog:
+    """Результат загрузки ресурсов GeoServer через REST API."""
+
+    resources: List[ResourceInfo] = field(default_factory=list)
+    total: int = 0
+    warnings: List[str] = field(default_factory=list)
+
+
+@dataclass
+class GwcGridsetInfo:
+    """Сведения о наборе сеток GeoWebCache."""
+
+    name: str
+    srs: str = ""
+    srs_number: Optional[int] = None
+    extent_coords: List[float] = field(default_factory=list)
+    bbox: str = ""
+    zoom_levels: int = 0
+
+
+@dataclass
+class GwcGridSubset:
+    """Набор сеток, назначенный слою кэша."""
+
+    gridset_name: str
+    srs: str = ""
+    srs_number: Optional[int] = None
+    extent_coords: List[float] = field(default_factory=list)
+    bbox: str = ""
+    zoom_levels: int = 0
+
+
+@dataclass
+class GwcLayerInfo:
+    """Сведения о слое кэша GeoWebCache."""
+
+    name: str
+    workspace: str = ""
+    enabled: Optional[bool] = None
+    in_memory: Optional[bool] = None
+    grid_subsets: List[GwcGridSubset] = field(default_factory=list)
+    crs: str = ""
+    bbox: str = ""
+    bbox_coords: List[float] = field(default_factory=list)
+    srs_number: Optional[int] = None
+    mime_formats: List[str] = field(default_factory=list)
+    cache_size: str = ""
+    last_truncate: str = ""
+    error: str = ""
+
+    @property
+    def workspace_text(self) -> str:
+        return self.workspace or "—"
+
+    @property
+    def gridsets(self) -> List[str]:
+        return [subset.gridset_name for subset in self.grid_subsets]
+
+    @property
+    def gridsets_text(self) -> str:
+        names = [name for name in self.gridsets if name]
+        return ", ".join(names) if names else "—"
+
+    @property
+    def mime_formats_text(self) -> str:
+        return ", ".join(self.mime_formats) if self.mime_formats else "—"
+
+    @property
+    def enabled_text(self) -> str:
+        if self.enabled is None:
+            return "—"
+        return tr_text("Да" if self.enabled else "Нет")
+
+    @property
+    def cache_size_text(self) -> str:
+        return self.cache_size or "—"
+
+    @property
+    def last_truncate_text(self) -> str:
+        return self.last_truncate or "—"
+
+
+@dataclass
+class GwcDiskQuota:
+    """Глобальная конфигурация квоты диска GWC."""
+
+    enabled: Optional[bool] = None
+    quota_bytes: Optional[int] = None
+    used_bytes: Optional[int] = None
+    cleanup_frequency: str = ""
+    cleanup_units: str = ""
+    policy: str = ""
+    max_concurrent_cleanups: str = ""
+
+    @property
+    def enabled_text(self) -> str:
+        if self.enabled is None:
+            return "—"
+        return tr_text("Да" if self.enabled else "Нет")
+
+    @property
+    def quota_text(self) -> str:
+        return format_bytes(self.quota_bytes) or "—"
+
+
+@dataclass
+class GwcCatalog:
+    """Результат загрузки кэша GeoWebCache через REST API."""
+
+    layers: List[GwcLayerInfo] = field(default_factory=list)
+    gridsets: List[str] = field(default_factory=list)
+    quota: GwcDiskQuota = field(default_factory=GwcDiskQuota)
+    warnings: List[str] = field(default_factory=list)
+
+    @property
+    def total(self) -> int:
+        return len(self.layers)
+
+    @property
+    def gridsets_count(self) -> int:
+        return len(self.gridsets)
 
 
 def normalize_server_url(value: str) -> str:
@@ -353,9 +616,9 @@ class GeoServerClient:
             self.server_url, path.lstrip("/")
         )
 
-    def _headers(self) -> Dict[str, str]:
+    def _headers(self, accept: str = "application/json") -> Dict[str, str]:
         headers = {
-            "Accept": "application/json",
+            "Accept": accept,
             "User-Agent": "ZGeo-GS/QGIS",
         }
         if self.login:
@@ -383,11 +646,14 @@ class GeoServerClient:
         return self._get_url(self.endpoint(path), "REST-ресурс")
 
     def _get_url(
-        self, url: str, resource_label: str = "REST-ресурс"
+        self,
+        url: str,
+        resource_label: str = "REST-ресурс",
+        accept: str = "application/json",
     ) -> bytes:
         request = Request(
             url,
-            headers=self._headers(),
+            headers=self._headers(accept),
             method="GET",
         )
         try:
@@ -447,6 +713,78 @@ class GeoServerClient:
                 "Неожиданный формат JSON в ответе /rest/{}.".format(path)
             )
         return payload
+
+    def _get_json_url_any(
+        self, url: str, resource_label: str, path_label: str
+    ) -> Any:
+        raw = self._get_url(url, resource_label)
+        if not raw.strip():
+            raise GeoServerResponseError(
+                "Сервер вернул пустой ответ на запрос {}.".format(path_label)
+            )
+        try:
+            return json.loads(_decode_json(raw))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise GeoServerResponseError(
+                "Сервер вернул не JSON на запрос {}.".format(path_label)
+            ) from error
+
+    def _get_gwc_json(self, path: str) -> Any:
+        return self._get_json_url_any(
+            self.gwc_endpoint(path),
+            "GWC-ресурс",
+            "/gwc/rest/" + path,
+        )
+
+    def _post_gwc_json(self, path: str, payload: Any) -> Any:
+        url = self.gwc_endpoint(path)
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers = self._headers()
+        headers["Content-Type"] = "application/json"
+        request = Request(url, data=body, headers=headers, method="POST")
+        try:
+            with urlopen(request, timeout=self.timeout) as response:
+                raw = response.read()
+        except HTTPError as error:
+            detail = self._http_error_detail(error)
+            if error.code == 401:
+                raise GeoServerAuthError(
+                    "Сервер отклонил логин или пароль (HTTP 401)."
+                ) from error
+            if error.code == 403:
+                raise GeoServerAuthError(
+                    "Доступ запрещён (HTTP 403). Проверьте права пользователя."
+                ) from error
+            if error.code == 404:
+                raise GeoServerResponseError(
+                    "GWC-ресурс не найден (HTTP 404). "
+                    "Проверьте адрес и контекст GeoServer."
+                ) from error
+            message = "Сервер вернул ошибку HTTP {}.".format(error.code)
+            if detail:
+                message += " " + detail
+            raise GeoServerResponseError(message) from error
+        except (URLError, OSError) as error:
+            reason = getattr(error, "reason", error)
+            if isinstance(reason, (socket.timeout, TimeoutError)) or isinstance(
+                error, (socket.timeout, TimeoutError)
+            ):
+                raise GeoServerConnectionError(
+                    "Превышено время ожидания ответа сервера."
+                ) from error
+            raise GeoServerConnectionError(
+                "Не удалось подключиться к серверу: {}.".format(reason)
+            ) from error
+        except ValueError as error:
+            raise GeoServerConnectionError(
+                "Некорректный адрес сервера: {}.".format(error)
+            ) from error
+        if not raw.strip():
+            return None
+        try:
+            return json.loads(_decode_json(raw))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return raw.decode("utf-8", errors="replace")
 
     def fetch_info(self) -> GeoServerInfo:
         """Получить версию, состояние, рабочие области и слои.
@@ -767,6 +1105,544 @@ class GeoServerClient:
             return info
         _apply_store_info(info, store, kind_key)
         return info
+
+    def fetch_layer_groups(
+        self, limit: int = MAX_LAYER_GROUP_DETAILS
+    ) -> LayerGroupCatalog:
+        """Загрузить глобальные и workspace-группы слоёв GeoServer."""
+
+        global_error: Optional[GeoServerError] = None
+        entries: List[Tuple[str, str, str]] = []
+        try:
+            global_payload = self._get_json("layergroups.json")
+        except GeoServerError as error:
+            global_error = error
+        else:
+            for name, href in _store_list_items(
+                global_payload, "layerGroups", "layerGroup"
+            ):
+                entries.append(("", name, href))
+
+        try:
+            workspaces_payload = self._get_json("workspaces.json")
+            workspaces = _workspace_list_items(workspaces_payload)
+        except GeoServerError:
+            workspaces = []
+
+        if workspaces:
+            workers = min(
+                LAYER_GROUP_DETAIL_WORKERS, max(1, len(workspaces))
+            )
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                workspace_groups = list(
+                    executor.map(self._fetch_workspace_layer_groups, workspaces)
+                )
+            for workspace, items in workspace_groups:
+                for name, href in items:
+                    entries.append((workspace, name, href))
+
+        seen: Set[Tuple[str, str]] = set()
+        unique_entries: List[Tuple[str, str, str]] = []
+        for workspace, name, href in entries:
+            key = (workspace, name)
+            if key in seen:
+                continue
+            seen.add(key)
+            unique_entries.append((workspace, name, href))
+        unique_entries.sort(
+            key=lambda item: (item[0].casefold(), item[1].casefold())
+        )
+
+        if not unique_entries and global_error is not None:
+            raise global_error
+
+        catalog = LayerGroupCatalog(total=len(unique_entries))
+        if not unique_entries:
+            return catalog
+
+        selected = (
+            unique_entries[:limit] if limit > 0 else unique_entries
+        )
+        if len(selected) < len(unique_entries):
+            catalog.warnings.append(
+                "Подробности получены для первых {} из {} "
+                "групп слоёв.".format(len(selected), len(unique_entries))
+            )
+
+        workers = min(LAYER_GROUP_DETAIL_WORKERS, len(selected))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            catalog.groups = list(
+                executor.map(self._fetch_layer_group, selected)
+            )
+
+        if len(selected) < len(unique_entries):
+            catalog.groups.extend(
+                LayerGroupInfo(name=name, workspace=workspace)
+                for workspace, name, _href in unique_entries[len(selected):]
+            )
+
+        failed = sum(1 for group in catalog.groups if group.error)
+        if failed:
+            catalog.warnings.append(
+                "Не удалось получить сведения о {} группах слоёв.".format(
+                    failed
+                )
+            )
+        return catalog
+
+    def _fetch_workspace_layer_groups(
+        self, workspace_row: Tuple[str, str]
+    ) -> Tuple[str, List[Tuple[str, str]]]:
+        workspace = workspace_row[0]
+        path = "workspaces/{}/layergroups.json".format(
+            quote(workspace, safe="")
+        )
+        try:
+            payload = self._get_json(path)
+        except GeoServerError:
+            return workspace, []
+        return workspace, _store_list_items(
+            payload, "layerGroups", "layerGroup"
+        )
+
+    def _fetch_layer_group(
+        self, ref: Tuple[str, str, str]
+    ) -> LayerGroupInfo:
+        workspace, name, href = ref
+        info = LayerGroupInfo(name=name, workspace=workspace)
+        path = _relative_rest_path(href)
+        if not path:
+            if workspace:
+                path = "workspaces/{}/layergroups/{}.json".format(
+                    quote(workspace, safe=""),
+                    quote(name, safe=""),
+                )
+            else:
+                path = "layergroups/{}.json".format(quote(name, safe=""))
+        try:
+            payload = self._get_json(path)
+        except GeoServerError as error:
+            info.error = str(error)
+            return info
+        group = payload.get("layerGroup")
+        if not isinstance(group, dict):
+            info.error = "Неожиданный формат описания группы слоёв."
+            return info
+        _apply_layer_group_info(info, group)
+        return info
+
+    def fetch_resources(
+        self, limit: int = MAX_RESOURCE_DETAILS
+    ) -> ResourceCatalog:
+        """Загрузить типы объектов и покрытия всех рабочих областей."""
+
+        workspaces_payload = self._get_json("workspaces.json")
+        workspaces = _workspace_list_items(workspaces_payload)
+        catalog = ResourceCatalog()
+        if not workspaces:
+            return catalog
+
+        store_requests = [
+            (workspace, spec)
+            for workspace, _href in workspaces
+            for spec in RESOURCE_KINDS
+        ]
+        workers = min(RESOURCE_DETAIL_WORKERS, max(1, len(store_requests)))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            store_lists = list(
+                executor.map(self._fetch_resource_stores, store_requests)
+            )
+
+        resource_requests: List[
+            Tuple[str, Tuple[str, ...], str, str]
+        ] = []
+        for workspace, spec, stores in store_lists:
+            for store_name, _href in stores:
+                resource_requests.append((workspace, spec, store_name, ""))
+
+        refs: List[Tuple[str, str, str, str, str, str]] = []
+        if resource_requests:
+            workers = min(
+                RESOURCE_DETAIL_WORKERS, max(1, len(resource_requests))
+            )
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                listed = list(
+                    executor.map(self._fetch_resource_list, resource_requests)
+                )
+            seen: Set[Tuple[str, str, str, str, str]] = set()
+            for workspace, spec, store_name, entries in listed:
+                for name, href in entries:
+                    key = (workspace, spec[0], store_name, name, href)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    refs.append(
+                        (
+                            spec[0],
+                            spec[7],
+                            workspace,
+                            store_name,
+                            name,
+                            href,
+                        )
+                    )
+        kind_order = {"feature": 0, "coverage": 1}
+        refs.sort(
+            key=lambda item: (
+                item[2].casefold(),
+                kind_order.get(item[0], 9),
+                item[3].casefold(),
+                item[4].casefold(),
+            )
+        )
+
+        catalog.total = len(refs)
+        if not refs:
+            return catalog
+
+        selected = refs[:limit] if limit > 0 else refs
+        if len(selected) < len(refs):
+            catalog.warnings.append(
+                "Подробности получены для первых {} из {} "
+                "ресурсов.".format(len(selected), len(refs))
+            )
+
+        workers = min(RESOURCE_DETAIL_WORKERS, len(selected))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            catalog.resources = list(
+                executor.map(self._fetch_resource, selected)
+            )
+
+        if len(selected) < len(refs):
+            catalog.resources.extend(
+                ResourceInfo(
+                    name=name,
+                    workspace=workspace,
+                    store=store,
+                    kind=kind_source,
+                )
+                for _kind, kind_source, workspace, store, name, _href in refs[
+                    len(selected):
+                ]
+            )
+
+        failed = sum(1 for resource in catalog.resources if resource.error)
+        if failed:
+            catalog.warnings.append(
+                "Не удалось получить сведения о {} ресурсах.".format(failed)
+            )
+        return catalog
+
+    def _fetch_resource_stores(
+        self, request: Tuple[str, Tuple[str, ...]]
+    ) -> Tuple[str, Tuple[str, ...], List[Tuple[str, str]]]:
+        workspace, spec = request
+        store_segment = spec[1]
+        store_section = spec[2]
+        store_child = spec[3]
+        path = "workspaces/{}/{}.json".format(
+            quote(workspace, safe=""), store_segment
+        )
+        try:
+            payload = self._get_json(path)
+        except GeoServerError:
+            return workspace, spec, []
+        return (
+            workspace,
+            spec,
+            _store_list_items(payload, store_section, store_child),
+        )
+
+    def _fetch_resource_list(
+        self, request: Tuple[str, Tuple[str, ...], str, str]
+    ) -> Tuple[str, Tuple[str, ...], str, List[Tuple[str, str]]]:
+        workspace, spec, store_name, _unused = request
+        path = "workspaces/{}/{}/{}/{}".format(
+            quote(workspace, safe=""),
+            spec[1],
+            quote(store_name, safe=""),
+            spec[4],
+        )
+        try:
+            payload = self._get_json(path)
+        except GeoServerError:
+            return workspace, spec, store_name, []
+        return (
+            workspace,
+            spec,
+            store_name,
+            _store_list_items(payload, spec[5], spec[6]),
+        )
+
+    def _fetch_resource(
+        self,
+        ref: Tuple[str, str, str, str, str, str],
+    ) -> ResourceInfo:
+        kind_key, kind_source, workspace, store, name, href = ref
+        info = ResourceInfo(
+            name=name,
+            workspace=workspace,
+            store=store,
+            kind=kind_source,
+        )
+        path = _relative_rest_path(href)
+        if not path:
+            if kind_key == "feature":
+                path = (
+                    "workspaces/{}/datastores/{}/featuretypes/{}.json".format(
+                        quote(workspace, safe=""),
+                        quote(store, safe=""),
+                        quote(name, safe=""),
+                    )
+                )
+            else:
+                path = (
+                    "workspaces/{}/coveragestores/{}/coverages/{}.json".format(
+                        quote(workspace, safe=""),
+                        quote(store, safe=""),
+                        quote(name, safe=""),
+                    )
+                )
+        try:
+            payload = self._get_json(path)
+        except GeoServerError as error:
+            info.error = str(error)
+            return info
+        container_key = "featureType" if kind_key == "feature" else "coverage"
+        resource = payload.get(container_key)
+        if not isinstance(resource, dict):
+            info.error = "Неожиданный формат описания ресурса."
+            return info
+        _apply_resource_info(info, resource, kind_key)
+        return info
+
+    def fetch_gwc_cache(
+        self, limit: int = MAX_GWC_DETAILS
+    ) -> GwcCatalog:
+        """Загрузить слои кэша, наборы сеток и квоту GeoWebCache."""
+
+        layers_payload = self._get_gwc_json("layers.json")
+        layer_names = sorted(
+            _parse_gwc_layers(layers_payload), key=str.casefold
+        )
+        catalog = GwcCatalog()
+
+        try:
+            gridsets_payload = self._get_gwc_json("gridsets.json")
+            catalog.gridsets = sorted(
+                _parse_gwc_layers(gridsets_payload), key=str.casefold
+            )
+        except GeoServerError as error:
+            catalog.warnings.append(
+                "Не удалось получить список gridsets GWC: {}".format(error)
+            )
+
+        try:
+            quota_payload = self._get_gwc_json("diskquota.json")
+            catalog.quota = _parse_gwc_disk_quota(quota_payload)
+        except GeoServerError as error:
+            catalog.warnings.append(
+                "Не удалось получить квоту диска GWC: {}".format(error)
+            )
+
+        if not layer_names:
+            return catalog
+
+        selected = layer_names[:limit] if limit > 0 else layer_names
+        if len(selected) < len(layer_names):
+            catalog.warnings.append(
+                "Подробности получены для первых {} из {} "
+                "слоёв кэша.".format(len(selected), len(layer_names))
+            )
+
+        workers = min(GWC_DETAIL_WORKERS, max(1, len(selected)))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            catalog.layers = list(
+                executor.map(self._fetch_gwc_layer, selected)
+            )
+        if len(selected) < len(layer_names):
+            catalog.layers.extend(
+                GwcLayerInfo(
+                    name=name,
+                    workspace=name.split(":", 1)[0] if ":" in name else "",
+                )
+                for name in layer_names[len(selected):]
+            )
+
+        needed_gridsets: List[str] = []
+        for layer in catalog.layers:
+            for subset in layer.grid_subsets:
+                if (
+                    subset.gridset_name
+                    and subset.gridset_name not in needed_gridsets
+                ):
+                    needed_gridsets.append(subset.gridset_name)
+        gridset_details: Dict[str, GwcGridsetInfo] = {}
+        if needed_gridsets:
+            workers = min(GWC_DETAIL_WORKERS, len(needed_gridsets))
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                values = list(
+                    executor.map(self._fetch_gwc_gridset, needed_gridsets)
+                )
+            for gridset_name, gridset in zip(needed_gridsets, values):
+                if gridset is not None:
+                    gridset_details[gridset_name] = gridset
+
+        for layer in catalog.layers:
+            crs_values: List[str] = []
+            for subset in layer.grid_subsets:
+                gridset = gridset_details.get(subset.gridset_name)
+                if gridset is not None:
+                    if not subset.srs:
+                        subset.srs = gridset.srs
+                    if subset.srs_number is None:
+                        subset.srs_number = gridset.srs_number
+                    if not subset.extent_coords:
+                        subset.extent_coords = list(gridset.extent_coords)
+                    subset.zoom_levels = gridset.zoom_levels
+                if not subset.srs and subset.gridset_name.upper().startswith(
+                    "EPSG:"
+                ):
+                    subset.srs = subset.gridset_name
+                    subset.srs_number = _srs_number_from_value(subset.srs)
+                if not subset.extent_coords and gridset is not None:
+                    subset.extent_coords = list(gridset.extent_coords)
+                subset.bbox = _bbox_coords_text(subset.extent_coords)
+                if subset.srs and subset.srs not in crs_values:
+                    crs_values.append(subset.srs)
+                if not layer.bbox and subset.extent_coords:
+                    layer.bbox = subset.bbox
+                    layer.bbox_coords = list(subset.extent_coords)
+                    layer.srs_number = subset.srs_number
+            layer.crs = ", ".join(crs_values)
+
+        failed = sum(1 for layer in catalog.layers if layer.error)
+        if failed:
+            catalog.warnings.append(
+                "Не удалось получить сведения о {} слоях кэша.".format(failed)
+            )
+        return catalog
+
+    def _fetch_gwc_layer(self, name: str) -> GwcLayerInfo:
+        info = GwcLayerInfo(
+            name=name,
+            workspace=name.split(":", 1)[0] if ":" in name else "",
+        )
+        path = "layers/{}.json".format(quote(name, safe=":"))
+        try:
+            payload = self._get_gwc_json(path)
+        except GeoServerError as error:
+            info.error = str(error)
+            return info
+        if not isinstance(payload, dict):
+            info.error = "Неожиданный формат описания слоя кэша."
+            return info
+        layer = payload.get("GeoServerLayer")
+        if not isinstance(layer, dict):
+            layer = next(
+                (
+                    value
+                    for value in payload.values()
+                    if isinstance(value, dict)
+                ),
+                None,
+            )
+        if not isinstance(layer, dict):
+            info.error = "Неожиданный формат описания слоя кэша."
+            return info
+        _apply_gwc_layer_info(info, layer)
+        return info
+
+    def _fetch_gwc_gridset(
+        self, name: str
+    ) -> Optional[GwcGridsetInfo]:
+        path = "gridsets/{}.json".format(quote(name, safe=":"))
+        try:
+            payload = self._get_gwc_json(path)
+        except GeoServerError:
+            return None
+        return _parse_gwc_gridset(name, payload)
+
+    def send_gwc_seed_request(
+        self,
+        layer_name: str,
+        operation: str = "seed",
+        srs: str = "",
+        bounds: Optional[List[float]] = None,
+        zoom_start: int = 0,
+        zoom_stop: int = 0,
+        tile_format: str = "image/png",
+        thread_count: int = 1,
+    ) -> Any:
+        """Отправить GWC seed/reseed/truncate и вернуть ответ сервера."""
+
+        name = (layer_name or "").strip()
+        if not name:
+            raise ValueError("Не указано имя слоя кэша.")
+        op = (operation or "").strip().lower()
+        if op not in ("seed", "reseed", "truncate"):
+            raise ValueError("Неизвестная операция кэша: {}.".format(op))
+        request_payload: Dict[str, Any] = {
+            "name": name,
+            "type": op,
+            "format": (tile_format or "image/png").strip(),
+            "zoomStart": max(0, int(zoom_start)),
+            "zoomStop": max(0, int(zoom_stop)),
+            "threadCount": max(1, int(thread_count)),
+        }
+        srs_number = _srs_number_from_value(srs)
+        if srs_number is not None:
+            request_payload["srs"] = {"number": srs_number}
+        coords = _coords_from_value(bounds)
+        if len(coords) >= 4:
+            request_payload["bounds"] = {
+                "coords": {"double": coords[:4]}
+            }
+        return self._post_gwc_json(
+            "seed/{}.json".format(quote(name, safe=":")),
+            {"seedRequest": request_payload},
+        )
+
+    def truncate_gwc_layer(
+        self,
+        layer_name: str,
+        srs: str = "",
+        bounds: Optional[List[float]] = None,
+        zoom_start: int = 0,
+        zoom_stop: int = 0,
+        tile_format: str = "image/png",
+    ) -> Any:
+        return self.send_gwc_seed_request(
+            layer_name,
+            operation="truncate",
+            srs=srs,
+            bounds=bounds,
+            zoom_start=zoom_start,
+            zoom_stop=zoom_stop,
+            tile_format=tile_format,
+            thread_count=1,
+        )
+
+    def seed_gwc_layer(
+        self,
+        layer_name: str,
+        srs: str = "",
+        bounds: Optional[List[float]] = None,
+        zoom_start: int = 0,
+        zoom_stop: int = 0,
+        tile_format: str = "image/png",
+        thread_count: int = 1,
+    ) -> Any:
+        return self.send_gwc_seed_request(
+            layer_name,
+            operation="seed",
+            srs=srs,
+            bounds=bounds,
+            zoom_start=zoom_start,
+            zoom_stop=zoom_stop,
+            tile_format=tile_format,
+            thread_count=thread_count,
+        )
 
     def fetch_gwc_layers(self) -> Set[str]:
         """Имена слоёв, зарегистрированных в кэше GeoWebCache (GWC).
@@ -1133,7 +2009,7 @@ def _as_text(value: Any) -> str:
     if value is None:
         return ""
     if isinstance(value, bool):
-        return "да" if value else "нет"
+        return tr_text("да" if value else "нет")
     if isinstance(value, (str, int, float)):
         return str(value)
     return json.dumps(value, ensure_ascii=False)
@@ -1437,6 +2313,503 @@ def _apply_store_info(
             or url
         )
     info.url = url or params.get("url", "")
+
+
+def _format_number(value: Any) -> str:
+    """Аккуратно отформатировать число координаты или размера."""
+
+    if value is None or value == "":
+        return ""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return _as_text(value).strip()
+    if not math.isfinite(number):
+        return ""
+    if number == 0:
+        return "0"
+    if number.is_integer() and abs(number) < 1e15:
+        return str(int(number))
+    text = "{:.6f}".format(number).rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _coords_from_value(value: Any) -> List[float]:
+    """Достать четыре координаты из списка, объекта coords или bounds."""
+
+    if isinstance(value, dict):
+        if "coords" in value:
+            value = value.get("coords")
+        if isinstance(value, dict):
+            if "double" in value:
+                value = value.get("double")
+            else:
+                lower = {str(k).lower(): v for k, v in value.items()}
+                if all(
+                    key in lower
+                    for key in ("minx", "miny", "maxx", "maxy")
+                ):
+                    value = [
+                        lower["minx"],
+                        lower["miny"],
+                        lower["maxx"],
+                        lower["maxy"],
+                    ]
+    if isinstance(value, (list, tuple)):
+        result: List[float] = []
+        for item in value:
+            try:
+                result.append(float(item))
+            except (TypeError, ValueError):
+                return []
+        return result
+    return []
+
+
+def _bbox_coords_text(coords: Any) -> str:
+    values = _coords_from_value(coords)
+    if len(values) < 4:
+        return ""
+    return ", ".join(_format_number(value) for value in values[:4])
+
+
+def _bbox_text_from_obj(value: Any) -> str:
+    if not isinstance(value, dict):
+        return ""
+    if "coords" in value:
+        return _bbox_coords_text(value)
+    lower = {str(k).lower(): v for k, v in value.items()}
+    if all(key in lower for key in ("minx", "miny", "maxx", "maxy")):
+        return ", ".join(
+            _format_number(lower[key]) for key in ("minx", "miny", "maxx", "maxy")
+        )
+    return ""
+
+
+def _publishable_names(value: Any) -> List[str]:
+    names: List[str] = []
+    if not isinstance(value, dict):
+        return names
+    raw = value.get("published")
+    if raw is None:
+        raw = value.get("layer")
+    if raw is None:
+        raw = value.get("layerGroup")
+    for item in _as_list(raw):
+        if isinstance(item, dict):
+            name = _as_text(item.get("name") or item.get("@name")).strip()
+        else:
+            name = _as_text(item).strip()
+        if name:
+            names.append(name)
+    return names
+
+
+def _unique_texts(values: List[str]) -> List[str]:
+    result: List[str] = []
+    for value in values:
+        if value and value not in result:
+            result.append(value)
+    return result
+
+
+def _apply_layer_group_info(
+    info: LayerGroupInfo, group: Dict[str, Any]
+) -> None:
+    name = _as_text(group.get("name")).strip()
+    if name:
+        info.name = name
+    workspace = group.get("workspace")
+    if isinstance(workspace, dict):
+        workspace_name = _as_text(workspace.get("name")).strip()
+        if not workspace_name:
+            workspace_name = _workspace_from_href(
+                _as_text(workspace.get("href"))
+            )
+    else:
+        workspace_name = _as_text(workspace).strip()
+    if workspace_name:
+        info.workspace = workspace_name
+    info.mode = _as_text(group.get("mode")).strip()
+    info.title = _as_text(group.get("title")).strip()
+    info.description = _as_text(
+        group.get("abstractTxt") or group.get("description")
+    ).strip()
+    layers = _publishable_names(group.get("publishables"))
+    if not layers:
+        layers = _publishable_names(group.get("layers"))
+    info.layers = _unique_texts(layers)
+    info.styles = _unique_texts(_style_names(group.get("styles")))
+    bounds = group.get("bounds")
+    if isinstance(bounds, dict):
+        info.bbox = _bbox_text_from_obj(bounds)
+        info.crs = _crs_text(bounds.get("crs")).strip()
+    if "advertised" in group:
+        info.advertised = _as_optional_bool(group.get("advertised"))
+    info.created = _as_text(group.get("dateCreated")).strip()
+    info.modified = _as_text(group.get("dateModified")).strip()
+
+
+def _attribute_entries(attributes: Any) -> List[Dict[str, Any]]:
+    if isinstance(attributes, dict):
+        raw = attributes.get("attribute")
+        if raw is None:
+            raw = attributes.get("attributes")
+    elif isinstance(attributes, list):
+        raw = attributes
+    else:
+        return []
+    return [item for item in _as_list(raw) if isinstance(item, dict)]
+
+
+def _geometry_type_from_attributes(attributes: Any) -> str:
+    for item in _attribute_entries(attributes):
+        binding = _as_text(
+            item.get("binding") or item.get("type")
+        ).strip()
+        if not binding:
+            continue
+        leaf = binding.rsplit(".", 1)[-1]
+        lower = leaf.lower()
+        if lower in (
+            "point",
+            "multipoint",
+            "linestring",
+            "multilinestring",
+            "polygon",
+            "multipolygon",
+            "geometry",
+            "geometrycollection",
+        ):
+            return leaf
+    return ""
+
+
+def _dimension_names(resource: Dict[str, Any]) -> List[str]:
+    raw = resource.get("dimensions")
+    if isinstance(raw, dict):
+        if "coverageDimension" in raw:
+            raw = raw.get("coverageDimension")
+        elif "dimension" in raw:
+            raw = raw.get("dimension")
+        elif "name" in raw:
+            raw = [raw]
+        else:
+            return []
+    names: List[str] = []
+    for item in _as_list(raw):
+        if isinstance(item, dict):
+            name = _as_text(
+                item.get("name")
+                or item.get("description")
+                or item.get("@name")
+            ).strip()
+        else:
+            name = _as_text(item).strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _coverage_parameters(resource: Dict[str, Any]) -> List[str]:
+    raw = resource.get("parameters")
+    entries: Any = None
+    if isinstance(raw, dict):
+        if "entry" in raw:
+            entries = raw.get("entry")
+        elif "@key" in raw:
+            entries = [raw]
+        else:
+            entries = [
+                {"@key": key, "$": value}
+                for key, value in raw.items()
+            ]
+    elif isinstance(raw, list):
+        entries = raw
+    else:
+        return []
+    values: List[str] = []
+    for item in _as_list(entries):
+        if isinstance(item, dict):
+            key = _as_text(
+                item.get("@key") or item.get("key") or item.get("name")
+            ).strip()
+            if not key or any(
+                secret in key.lower() for secret in ("pass", "secret")
+            ):
+                continue
+            value = item.get("$")
+            if value is None:
+                value = item.get("value")
+            text_value = _as_text(value).strip()
+            values.append(
+                "{}={}".format(key, text_value) if text_value else key
+            )
+        elif item is not None:
+            text_value = _as_text(item).strip()
+            if text_value:
+                values.append(text_value)
+    return values
+
+
+def _apply_resource_info(
+    info: ResourceInfo,
+    resource: Dict[str, Any],
+    kind_key: str,
+) -> None:
+    name = _as_text(resource.get("name")).strip()
+    if name:
+        info.name = name
+
+    namespace = resource.get("namespace")
+    if isinstance(namespace, dict):
+        workspace_name = _as_text(namespace.get("name")).strip()
+        if not workspace_name:
+            workspace_name = _workspace_from_href(
+                _as_text(namespace.get("href"))
+            )
+    else:
+        workspace_name = _workspace_from_href(_as_text(namespace))
+        if not workspace_name:
+            workspace_name = _as_text(namespace).strip()
+    if workspace_name:
+        info.workspace = workspace_name
+
+    store = resource.get("store")
+    if isinstance(store, dict):
+        store_name = _as_text(store.get("name")).strip()
+        if store_name and info.workspace and store_name.startswith(
+            info.workspace + ":"
+        ):
+            store_name = store_name.split(":", 1)[1]
+        if store_name:
+            info.store = store_name
+
+    info.native_name = _as_text(resource.get("nativeName")).strip()
+    info.title = _as_text(resource.get("title")).strip()
+
+    attributes = resource.get("attributes")
+    if kind_key == "feature":
+        entries = _attribute_entries(attributes)
+        if isinstance(attributes, dict) and (
+            "attribute" in attributes or "attributes" in attributes
+        ):
+            info.attributes_count = len(entries)
+        elif isinstance(attributes, list):
+            info.attributes_count = len(
+                [item for item in attributes if isinstance(item, dict)]
+            )
+        elif entries:
+            info.attributes_count = len(entries)
+        info.type = _geometry_type_from_attributes(attributes) or _as_text(
+            resource.get("geometryType")
+        ).strip()
+    else:
+        info.type = _as_text(resource.get("type")).strip()
+        info.dimension_names = _dimension_names(resource)
+        info.parameters = _coverage_parameters(resource)
+
+    srs_value = resource.get("srs") or resource.get("nativeSRS") or ""
+    if isinstance(srs_value, dict):
+        info.srs = _crs_text(srs_value).strip()
+    else:
+        info.srs = _as_text(srs_value).strip()
+
+    bbox = resource.get("nativeBoundingBox")
+    if not isinstance(bbox, dict):
+        bbox = resource.get("latLonBoundingBox")
+    info.bbox = _bbox_text_from_obj(bbox)
+
+    if "enabled" in resource:
+        info.enabled = _as_optional_bool(resource.get("enabled"))
+    if "advertised" in resource:
+        info.advertised = _as_optional_bool(resource.get("advertised"))
+    info.modified = _as_text(resource.get("dateModified")).strip()
+
+
+def _srs_number_from_value(value: Any) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    if isinstance(value, dict):
+        for key in ("number", "code", "$"):
+            if key in value:
+                return _srs_number_from_value(value[key])
+        return None
+    text = _as_text(value).strip()
+    if not text:
+        return None
+    match = re.search(r"(\d+)\s*$", text)
+    return int(match.group(1)) if match else None
+
+
+def _srs_text_from_number(number: Optional[int]) -> str:
+    return "EPSG:{}".format(number) if number is not None else ""
+
+
+def _apply_gwc_layer_info(
+    info: GwcLayerInfo, layer: Dict[str, Any]
+) -> None:
+    name = _as_text(layer.get("name")).strip()
+    if name:
+        info.name = name
+        if ":" in name:
+            info.workspace = name.split(":", 1)[0]
+    if "enabled" in layer:
+        info.enabled = _as_optional_bool(layer.get("enabled"))
+    if "inMemoryCached" in layer:
+        info.in_memory = _as_optional_bool(layer.get("inMemoryCached"))
+    info.mime_formats = [
+        _as_text(item).strip()
+        for item in _as_list(layer.get("mimeFormats"))
+        if _as_text(item).strip()
+    ]
+    raw_subsets = layer.get("gridSubsets")
+    if isinstance(raw_subsets, dict):
+        if "gridSubset" in raw_subsets:
+            raw_subsets = raw_subsets.get("gridSubset")
+        elif "gridSetName" in raw_subsets or "gridSetId" in raw_subsets:
+            raw_subsets = [raw_subsets]
+        else:
+            raw_subsets = _as_list(raw_subsets)
+    subsets: List[GwcGridSubset] = []
+    for item in _as_list(raw_subsets):
+        if not isinstance(item, dict):
+            continue
+        gridset_name = _as_text(
+            item.get("gridSetName")
+            or item.get("gridSetId")
+            or item.get("name")
+        ).strip()
+        if not gridset_name:
+            continue
+        coords = _coords_from_value(
+            item.get("extent") or item.get("bounds")
+        )
+        subsets.append(
+            GwcGridSubset(
+                gridset_name=gridset_name,
+                extent_coords=coords,
+                bbox=_bbox_coords_text(coords),
+            )
+        )
+    info.grid_subsets = subsets
+    for key in ("cacheSize", "diskUsage", "diskQuota", "size"):
+        if key in layer and layer.get(key) is not None:
+            value = layer.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                info.cache_size = format_bytes(int(value))
+            else:
+                info.cache_size = _as_text(value).strip()
+            if info.cache_size:
+                break
+    for key in ("lastTruncate", "lastCleanup", "lastTruncateTime"):
+        if key in layer and layer.get(key) is not None:
+            info.last_truncate = _as_text(layer.get(key)).strip()
+            if info.last_truncate:
+                break
+
+
+def _parse_gwc_gridset(
+    fallback_name: str, payload: Any
+) -> Optional[GwcGridsetInfo]:
+    if not isinstance(payload, dict):
+        return None
+    data = payload.get("gridSet")
+    if not isinstance(data, dict):
+        data = payload
+    srs_value = data.get("srs")
+    srs_number = _srs_number_from_value(srs_value)
+    srs = _srs_text_from_number(srs_number) or _crs_text(srs_value)
+    coords = _coords_from_value(data.get("extent"))
+    zoom_levels = 0
+    for key in (
+        "zoomLevels",
+        "scaleDenominators",
+        "resolutions",
+        "scaleNames",
+    ):
+        value = data.get(key)
+        if isinstance(value, list) and value:
+            zoom_levels = len(value)
+            break
+    return GwcGridsetInfo(
+        name=_as_text(data.get("name")).strip() or fallback_name,
+        srs=srs.strip(),
+        srs_number=srs_number,
+        extent_coords=coords,
+        bbox=_bbox_coords_text(coords),
+        zoom_levels=zoom_levels,
+    )
+
+
+def _parse_gwc_disk_quota(payload: Any) -> GwcDiskQuota:
+    if not isinstance(payload, dict):
+        return GwcDiskQuota()
+    data: Optional[Dict[str, Any]] = None
+    for key in (
+        "org.geowebcache.diskquota.DiskQuotaConfig",
+        "DiskQuotaConfig",
+        "diskQuota",
+        "DiskQuota",
+    ):
+        candidate = payload.get(key)
+        if isinstance(candidate, dict):
+            data = candidate
+            break
+    if data is None:
+        data = payload
+
+    quota_bytes: Optional[int] = None
+    used_bytes: Optional[int] = None
+    global_quota = data.get("globalQuota") or data.get("quota")
+    if isinstance(global_quota, dict):
+        raw_bytes = global_quota.get("bytes")
+        if raw_bytes is None:
+            raw_bytes = global_quota.get("value")
+        try:
+            if raw_bytes is not None:
+                quota_bytes = int(raw_bytes)
+        except (TypeError, ValueError):
+            quota_bytes = None
+        raw_used = global_quota.get("used") or global_quota.get("usedBytes")
+        try:
+            if raw_used is not None:
+                used_bytes = int(raw_used)
+        except (TypeError, ValueError):
+            used_bytes = None
+    for key in ("usedBytes", "usedSpace", "usage"):
+        if used_bytes is None and data.get(key) is not None:
+            try:
+                used_bytes = int(data.get(key))
+            except (TypeError, ValueError):
+                pass
+
+    enabled = (
+        _as_optional_bool(data.get("enabled")) if "enabled" in data else None
+    )
+    return GwcDiskQuota(
+        enabled=enabled,
+        quota_bytes=quota_bytes,
+        used_bytes=used_bytes,
+        cleanup_frequency=_as_text(
+            data.get("cacheCleanUpFrequency")
+            or data.get("cacheCleanupFrequency")
+        ).strip(),
+        cleanup_units=_as_text(
+            data.get("cacheCleanUpUnits") or data.get("cacheCleanupUnits")
+        ).strip(),
+        policy=_as_text(
+            data.get("globalExpirationPolicyName")
+            or data.get("expirationPolicyName")
+        ).strip(),
+        max_concurrent_cleanups=_as_text(
+            data.get("maxConcurrentCleanUps")
+        ).strip(),
+    )
 
 
 def _parse_fonts(payload: Dict[str, Any]) -> List[str]:

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 from qgis.gui import QgsStatusBar
-from qgis.PyQt.QtCore import QTimer, Qt
+from qgis.PyQt.QtCore import QSettings, QTimer, Qt
 from qgis.PyQt.QtGui import QIcon
 
 try:
@@ -15,7 +15,13 @@ except ImportError:  # Qt 6 / PyQt 6
     from qgis.PyQt.QtGui import QAction
     from qgis.PyQt.QtWidgets import QToolBar
 
-from .panel import ZGeoGsPanel
+from .i18n import (
+    DEFAULT_LANGUAGE,
+    normalize_language,
+    set_language,
+    tr_text,
+)
+from .panel import ZGeoGsPanel, SETTINGS_LANGUAGE
 from .status_indicator import StatusIndicator
 
 PLUGIN_DIR = Path(__file__).resolve().parent
@@ -35,6 +41,11 @@ class ZGeoGsPlugin:
         self._status_bar = None
 
     def initGui(self) -> None:
+        set_language(
+            normalize_language(
+                QSettings().value(SETTINGS_LANGUAGE, DEFAULT_LANGUAGE)
+            )
+        )
         icon = QIcon(str(PLUGIN_DIR / "icon.svg"))
 
         self._remove_stale_toolbar()
@@ -42,11 +53,8 @@ class ZGeoGsPlugin:
         self.action = QAction(icon, "ZGeo-GS", self.iface.mainWindow())
         self.action.setObjectName("ZGeoGsAction")
         self.action.setCheckable(True)
-        self.action.setToolTip(
-            "ZGeo-GS — подключение к GeoServer по REST API"
-        )
-        self.action.setStatusTip("Открыть панель ZGeo-GS")
         self.action.triggered.connect(self._toggle_panel)
+        self._apply_action_language()
 
         self.toolbar = QToolBar(TOOLBAR_NAME, self.iface.mainWindow())
         self.toolbar.setObjectName("ZGeoGsToolbar")
@@ -68,6 +76,7 @@ class ZGeoGsPlugin:
         if self.panel is not None:
             for signal, slot in (
                 (self.panel.connection_changed, self._on_connection_changed),
+                (self.panel.language_changed, self._on_language_changed),
                 (
                     self.panel.visibilityChanged,
                     self._on_panel_visibility_changed,
@@ -214,6 +223,21 @@ class ZGeoGsPlugin:
         if self.status_indicator is not None:
             self.status_indicator.set_state(connected, server)
 
+    def _apply_action_language(self) -> None:
+        if self.action is None:
+            return
+        self.action.setText(tr_text("ZGeo-GS"))
+        self.action.setToolTip(
+            tr_text("ZGeo-GS — подключение к GeoServer по REST API")
+        )
+        self.action.setStatusTip(tr_text("Открыть панель ZGeo-GS"))
+
+    def _on_language_changed(self, language: str) -> None:
+        set_language(language)
+        self._apply_action_language()
+        if self.status_indicator is not None:
+            self.status_indicator.retranslate()
+
     # --------------------------------------------------------------- panel
 
     def _toggle_panel(self, checked: bool) -> None:
@@ -229,6 +253,9 @@ class ZGeoGsPlugin:
             )
             self.panel.connection_changed.connect(
                 self._on_connection_changed
+            )
+            self.panel.language_changed.connect(
+                self._on_language_changed
             )
             self.panel.visibilityChanged.connect(
                 self._on_panel_visibility_changed

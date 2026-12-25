@@ -390,12 +390,15 @@ class FakeGeoServer:
         login: str = "admin",
         password: str = "geoserver",
         post_routes: Optional[Dict[str, Route]] = None,
+        put_routes: Optional[Dict[str, Route]] = None,
     ) -> None:
         self.routes = routes
         self.post_routes = post_routes or {}
+        self.put_routes = put_routes or {}
         self.expected_auth = _auth(login, password)
         self.requests = []
         self.post_requests = []
+        self.put_requests = []
         handler = self._make_handler()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         self.server.daemon_threads = True
@@ -457,6 +460,27 @@ class FakeGeoServer:
 
                 path = self.path.split("?", 1)[0]
                 route = outer.post_routes.get(path)
+                if route is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self._send_route(route)
+
+            def do_PUT(self):  # noqa: N802 - HTTP API
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length > 0 else b""
+                try:
+                    decoded = json.loads(raw.decode("utf-8")) if raw else None
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    decoded = raw.decode("utf-8", errors="replace")
+                outer.put_requests.append(
+                    (self.path, decoded, self.headers.get("Content-Type"))
+                )
+                if not self._authorized():
+                    return
+
+                path = self.path.split("?", 1)[0]
+                route = outer.put_routes.get(path)
                 if route is None:
                     self.send_response(404)
                     self.end_headers()

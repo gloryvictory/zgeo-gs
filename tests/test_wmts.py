@@ -106,6 +106,20 @@ class WmtsParseTest(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(normalize_crs(raw), expected)
 
+    def test_preferred_format_is_selected_when_supported(self):
+        settings = parse_wmts_capabilities(
+            CAPABILITIES,
+            "cite:roads",
+            preferred_format="image/jpeg",
+        )
+        self.assertEqual(settings.format, "image/jpeg")
+        fallback = parse_wmts_capabilities(
+            CAPABILITIES,
+            "cite:roads",
+            preferred_format="image/webp",
+        )
+        self.assertEqual(fallback.format, "image/png")
+
     def test_selects_default_style_format_and_matching_tms(self):
         settings = parse_wmts_capabilities(
             CAPABILITIES, "cite:roads", preferred_srs="EPSG:3857"

@@ -2,10 +2,12 @@
 
 Плагин QGIS для работы с GeoServer по REST API.
 
+[English version of README](README.en.md)
+
 ## Возможности
 
 - Номер версии плагина отображается в заголовке панели ZGeo-GS,
-  например: `ZGeo-GS — GeoServer 0.16.0` (версия — последней в строке).
+  например: `ZGeo-GS — GeoServer 0.17.0` (версия — последней в строке).
 - Кнопка переключения языка в верхней строке панели показывает целевой язык:
   **«En»** при русском интерфейсе и **«Ru»** при английском. Нажатие мгновенно
   переключает все подписи, вкладки, таблицы, статусы, меню, подсказки и диалоги
@@ -442,13 +444,131 @@ python .\zgeo-gs\scripts\build_zip.py
 3. Создайте и отправьте тег:
 
    ```powershell
-   git tag -a v0.16.0 -m "ZGeo-GS 0.16.0"
-   git push origin v0.16.0
+   git tag -a v0.17.0 -m "ZGeo-GS 0.17.0"
+   git push origin v0.17.0
    ```
 
 Workflow проверит, что тег совпадает с версией в `metadata.txt`, запустит
 юнит-тесты, соберёт `zgeo-gs-<версия>.zip` и создаст GitHub Release с этим
 архивом в ассетах.
+
+## Скриншоты и GIF
+
+Снимки всех десяти вкладок (RU) и анимация переключения языка En/Ru собраны
+из реального GeoServer 2.25 скриптом `scripts/capture_docs.py`:
+
+![Переключение языка Ru/En](docs/screenshots/language-toggle-ru-en.gif)
+
+- [Соединение](docs/screenshots/01-connection.png)
+- [Информация](docs/screenshots/02-info.png)
+- [Слои](docs/screenshots/03-layers.png)
+- [Шрифты](docs/screenshots/04-fonts.png)
+- [Стили](docs/screenshots/05-styles.png)
+- [Рабочие области](docs/screenshots/06-workspaces.png)
+- [Хранилища](docs/screenshots/07-stores.png)
+- [Группы слоёв](docs/screenshots/08-layer-groups.png)
+- [Ресурсы](docs/screenshots/09-resources.png)
+- [Кэш GWC](docs/screenshots/10-gwc.png)
+
+### Как переснять
+
+```powershell
+$env:QT_QPA_PLATFORM = "offscreen"
+$env:QT_QPA_FONTDIR = "C:\Windows\Fonts"   # Windows: без этого offscreen рисует квадраты
+$env:ZGEOGS_CAPTURE_URL = "http://127.0.0.1:8080/geoserver"
+$env:ZGEOGS_CAPTURE_LOGIN = "admin"
+$env:ZGEOGS_CAPTURE_PASSWORD = "geoserver"
+& "C:\Program Files\QGIS 4.2.3\bin\python-qgis.bat" .\scripts\capture_docs.py
+```
+
+Скрипт использует Pillow из поставки QGIS только для сборки GIF; сам плагин
+внешних Python-зависимостей не имеет.
+
+## Известные ограничения
+
+- Размер кэша и дата последней очистки показываются только если GeoServer
+  возвращает их в `GET /gwc/rest/layers/{layer}.json`; REST API GeoWebCache не
+  отдаёт фактический объём файлов на диске и историю операций seed/truncate,
+  поэтому при отсутствии полей в ответе выводятся «—».
+- `fetch_layers`, `fetch_styles`, `fetch_workspaces`, `fetch_stores`,
+  `fetch_resources` и `fetch_gwc_cache` по умолчанию обогащают подробностями
+  ограниченное число первых объектов (`MAX_*_DETAILS`, лимит можно изменить
+  аргументом `limit`, `0` — без ограничения). Для больших каталогов загрузка
+  всех подробностей может быть заметно дольше.
+- Предпросмотр WMS GetMap открывается в системном браузере и использует
+  WMS 1.1.1 с осями `minx,miny,maxx,maxy`; для слоёв без `latLonBoundingBox`
+  берётся `nativeBoundingBox` и нативная SRS, а при отсутствии обеих рамок —
+  весь мир в EPSG:4326.
+- Предпросмотр стиля выбирает слой из уже загруженной вкладки «Слои»;
+  если стиль не назначен ни одному слою из этого списка, предпросмотр не
+  откроется.
+- Назначение стиля по умолчанию меняет конфигурацию GeoServer (`PUT`), поэтому
+  нужны права администратора/workspace-администратора. Отмена и история
+  изменений на стороне плагина не ведутся.
+- Импорт SLD создаёт или перезаписывает стиль в GeoServer, но не проверяет
+  его валидность средствами GeoServer заранее; ошибка валидации вернётся
+  сообщением REST API.
+- Добавление нескольких слоёв WFS/WMTS выполняется последовательно; для WMTS
+  каждый слой запрашивает свои capabilities. Параметры формата для WFS
+  передаются как `outputFormat` и могут игнорироваться отдельными версиями
+  GeoServer/QGIS.
+- Редактирование XML SLD доступно только для текстовых SLD, полученных через
+  `/rest/styles/{name}.sld`; растровые стили (например, GeoTIFF) и удаление
+  стилей через REST в текущем интерфейсе не поддерживаются.
+- Живая локализация переводит интерфейс плагина; сообщения GeoServer,
+  возвращённые в теле HTTP-ошибки, показываются как есть.
+- Offscreen smoke проверяет QGIS 3.44 и QGIS 4.4 в Docker; локальная версия
+  QGIS 3 может отличаться набором API, хотя используются совместимые ветки
+  `try/except` для QGIS 3.x/4.x.
+
+---
+
+## Изменения 0.17.0
+
+- **Стили:** в меню «Стиль» и контекстном меню вкладки «Стили» доступны импорт
+  SLD из файла, редактирование XML, скачивание (кнопка «Экспорт → SLD»),
+  копирование под новым именем и назначение стиля по умолчанию для слоя.
+  Загрузка идёт через `POST /rest/styles?name=...` или
+  `PUT /rest/workspaces/{ws}/styles/{name}` (`application/vnd.ogc.sld+xml`),
+  назначение стиля — через `PUT /rest/layers/{layer}`.
+- **Предпросмотр:** для слоя или группы слоёв доступно действие
+  «Предпросмотр (GetMap)»: открывается `/wms?REQUEST=GetMap` с рамкой и CRS
+  объекта (если рамка неизвестна — весь мир в EPSG:4326). Для стиля слой
+  выбирается из загруженных слоёв, использующих этот стиль.
+- **Добавление слоёв:** в контекстном меню вкладки «Слои» появилось действие
+  «С параметрами…». В диалоге выбираются WMS/WFS/WMTS, CRS, формат, версия и
+  один или несколько отмеченных слоёв. Параметры запоминаются в `QSettings`
+  (`zgeogs/layer_add/<тип>/...`). Поддерживается мультивыбор строк таблицы.
+- **Архитектура:** `geoserver_core/` содержит `base`, `models`, `core`,
+  `workspaces`, `stores`, `layers`, `layer_groups`, `resources`, `gwc`,
+  `styles`, `client`; `geoserver_client.py` сохранён как совместимый фасад.
+  Панель разделена на `panel_tasks.py`, `panel_actions.py` и
+  `panel_builders.py`.
+- **Проверки:** workflow `.github/workflows/ci.yml` запускает ruff, compileall,
+  unit-тесты с coverage, offscreen smoke в QGIS 3 и QGIS 4 (Docker-образы
+  `qgis/qgis:3.44` и `qgis/qgis:4.4`) и собирает ZIP. Отдельный workflow
+  `.github/workflows/integration.yml` поднимает GeoServer в Docker и запускает
+  опциональные интеграционные тесты (`ZGEOGS_INTEGRATION_URL`).
+
+### Запуск проверок локально
+
+```powershell
+cd zgeo-gs
+python -m ruff check .
+python -m compileall -q .
+python -m coverage run --source=. -m unittest discover -s tests -p "test_*.py"
+python -m coverage report -m
+python scripts/build_zip.py
+$env:QT_QPA_PLATFORM = "offscreen"
+& "C:\Program Files\QGIS 4.2.3\bin\python-qgis.bat" .\tests\qgis_smoke.py
+```
+
+Интеграционные тесты с реальным GeoServer запускаются только при заданной
+переменной `ZGEOGS_INTEGRATION_URL` (логин/пароль — `ZGEOGS_INTEGRATION_LOGIN`
+и `ZGEOGS_INTEGRATION_PASSWORD`, по умолчанию `admin`/`geoserver`). Без неё
+набор помечается как skipped.
+
+---
 
 ## Лицензия
 

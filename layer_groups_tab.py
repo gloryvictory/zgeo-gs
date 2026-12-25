@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
+from qgis.PyQt.QtCore import pyqtSignal
+
 from .geoserver_client import LayerGroupInfo
 from .table_tab import TableTab
 
 
 class LayerGroupsTab(TableTab):
     """Вкладка со списком групп слоёв GeoServer и подробностями."""
+
+    preview_requested = pyqtSignal(object)
 
     COLUMNS = (
         ("Группа", 150),
@@ -37,6 +41,19 @@ class LayerGroupsTab(TableTab):
     LOADING_MESSAGE = "Загрузка групп слоёв…"
     EMPTY_MESSAGE = "Группы слоёв не загружены."
     COUNT_TEMPLATE = "Групп слоёв: {}"
+
+    def _add_context_actions(self, menu) -> None:
+        group = self._selected_row_object()
+        if group is not None:
+            action = menu.addAction("Предпросмотр (GetMap)")
+            action.setToolTip(
+                "Открыть изображение WMS GetMap группы слоёв в браузере"
+            )
+            action.triggered.connect(
+                lambda _checked=False, current=group: (
+                    self.preview_requested.emit(current)
+                )
+            )
 
     def set_layer_groups(self, groups: Sequence[LayerGroupInfo]) -> None:
         self.set_rows(groups)

@@ -12,6 +12,7 @@ import importlib.util
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -69,11 +70,17 @@ from zgeo_gs import gwc_tab as gwc_tab_module  # noqa: E402
 from zgeo_gs.i18n import set_language as set_ui_language  # noqa: E402
 from zgeo_gs.layer_add import (  # noqa: E402
     LayerAddError,
+    LayerAddOptions,
     build_wfs_uri,
     build_wms_uri,
     build_wmts_uri,
     create_ows_layer,
 )
+from zgeo_gs.layer_add_dialog import (  # noqa: E402
+    LayerAddDialog,
+    load_layer_add_options,
+)
+from zgeo_gs.style_dialogs import SldEditorDialog  # noqa: E402
 from zgeo_gs.layers_tab import LayersTab  # noqa: E402
 from zgeo_gs.plugin import ZGeoGsPlugin  # noqa: E402
 from zgeo_gs.status_indicator import StatusIndicator  # noqa: E402
@@ -442,8 +449,18 @@ styles_tab._export_sld = lambda: captured_style_exports.append("sld")
 try:
     styles_context = styles_tab._create_context_menu()
     style_top_actions = styles_context.actions()
-    assert [action.text() for action in style_top_actions] == ["Экспорт"]
-    style_export_actions = style_top_actions[0].menu().actions()
+    assert [action.text() for action in style_top_actions] == [
+        "Импорт SLD…",
+        "Редактировать SLD…",
+        "Копировать стиль…",
+        "Назначить по умолчанию…",
+        "Предпросмотр стиля…",
+        "",
+        "Экспорт",
+    ]
+    assert style_top_actions[0].isEnabled()
+    assert not style_top_actions[1].isEnabled()
+    style_export_actions = style_top_actions[6].menu().actions()
     assert [action.text() for action in style_export_actions] == [
         "Excel",
         "HTML",
@@ -1025,13 +1042,22 @@ assert "показано: 1" in layer_groups_tab.status_label.text()
 layer_groups_tab._on_find_clicked()
 assert layer_groups_tab.table.currentRow() == visible_group_rows[0]
 captured_group_exports = []
+captured_group_previews = []
 original_group_export = layer_groups_tab._export
 layer_groups_tab._export = lambda kind: captured_group_exports.append(kind)
+layer_groups_tab.preview_requested.connect(
+    lambda item: captured_group_previews.append(item.name)
+)
 try:
     groups_context = layer_groups_tab._create_context_menu()
     groups_top = groups_context.actions()
-    assert [action.text() for action in groups_top] == ["Экспорт"]
-    groups_actions = groups_top[0].menu().actions()
+    assert [action.text() for action in groups_top] == [
+        "Предпросмотр (GetMap)",
+        "Экспорт",
+    ]
+    groups_top[0].trigger()
+    assert captured_group_previews == ["MyGroup1"], captured_group_previews
+    groups_actions = groups_top[1].menu().actions()
     assert [action.text() for action in groups_actions] == ["Excel", "HTML"]
     for action in groups_actions:
         action.trigger()
@@ -1420,7 +1446,11 @@ assert menu_tab._layer_at_row(field_row) is vector_layer
 
 menu = menu_tab._create_context_menu(vector_layer)
 top_actions = menu.actions()
-assert [action.text() for action in top_actions] == ["Добавить", "Экспорт"]
+assert [action.text() for action in top_actions] == [
+    "Добавить",
+    "Предпросмотр (GetMap)",
+    "Экспорт",
+]
 add_menu = top_actions[0].menu()
 assert add_menu is not None
 add_actions = add_menu.actions()
@@ -1428,14 +1458,30 @@ assert [action.text() for action in add_actions] == [
     "Как WMS",
     "Как WFS",
     "Как WMTS",
+    "С параметрами…",
 ]
 assert all(action.isEnabled() for action in add_actions)
 
-export_menu = top_actions[1].menu()
+export_menu = top_actions[2].menu()
 assert export_menu is not None
 export_actions = export_menu.actions()
 assert [action.text() for action in export_actions] == ["Excel", "HTML"]
 assert all(action.isEnabled() for action in export_actions)
+captured_previews = []
+captured_options = []
+menu_tab.preview_requested.connect(
+    lambda layer: captured_previews.append(layer.name)
+)
+menu_tab.layer_add_options_requested.connect(
+    lambda layers, kind: captured_options.append(
+        ([item.name for item in layers], kind)
+    )
+)
+top_actions[1].trigger()
+assert captured_previews == ["gdx2:field"], captured_previews
+menu_tab.table.selectRow(field_row)
+add_actions[3].trigger()
+assert captured_options == [(["gdx2:field"], "wms")], captured_options
 captured_exports = []
 original_export = menu_tab._export
 menu_tab._export = lambda kind: captured_exports.append(kind)
@@ -1452,6 +1498,7 @@ assert [action.text() for action in raster_actions] == [
     "Как WMS",
     "Как WFS",
     "Как WMTS",
+    "С параметрами…",
 ]
 assert raster_actions[0].isEnabled()
 assert not raster_actions[1].isEnabled()
@@ -1461,7 +1508,7 @@ captured = []
 menu_tab.add_layer_requested.connect(
     lambda layer, kind: captured.append((layer.name, kind))
 )
-for action in add_actions:
+for action in add_actions[:3]:
     action.trigger()
 assert captured == [
     ("gdx2:field", "wms"),
@@ -1518,6 +1565,131 @@ assert wmts_uri.param("crs") == "EPSG:3857"
 assert wmts_uri.param("tileMatrixSet") == "WebMercatorQuad"
 assert wmts_uri.username() == "admin"
 assert wmts_uri.password() == "geoserver"
+
+advanced_options = LayerAddOptions(
+    crs="EPSG:4326",
+    format="image/jpeg",
+    version="1.3.0",
+)
+advanced_wms = parse_encoded_uri(
+    build_wms_uri(client, vector_layer, advanced_options)
+)
+assert advanced_wms.param("crs") == "EPSG:4326"
+assert advanced_wms.param("format") == "image/jpeg"
+assert advanced_wms.param("version") == "1.3.0"
+advanced_wfs = build_wfs_uri(
+    client,
+    vector_layer,
+    LayerAddOptions(
+        crs="EPSG:4326", format="GML3", version="2.0.0"
+    ),
+)
+assert "srsname='EPSG:4326'" in advanced_wfs, advanced_wfs
+assert "version='2.0.0'" in advanced_wfs, advanced_wfs
+assert "outputFormat='GML3'" in advanced_wfs, advanced_wfs
+advanced_wmts = parse_encoded_uri(
+    build_wmts_uri(
+        client,
+        vector_layer,
+        wmts_settings,
+        LayerAddOptions(format="image/jpeg"),
+    )
+)
+assert advanced_wmts.param("format") == "image/jpeg"
+
+with tempfile.TemporaryDirectory() as tmp_dir:
+    temporary_settings = QSettings(
+        str(Path(tmp_dir) / "layer_add.ini"),
+        getattr(QSettings, "Format", QSettings).IniFormat,
+    )
+    add_dialog = LayerAddDialog(
+        [vector_layer, raster_layer],
+        "wfs",
+        parent=menu_tab,
+        settings=temporary_settings,
+    )
+    assert add_dialog.kind() == "wfs"
+    assert [item.name for item in add_dialog.selected_layers()] == [
+        "gdx2:field",
+        "topp:dem",
+    ]
+    assert add_dialog.windowTitle() == "Добавление слоёв GeoServer"
+    assert add_dialog.version_combo.currentText() == "1.1.0"
+    assert add_dialog.options().format == ""
+    add_dialog.kind_combo.setCurrentIndex(
+        add_dialog.kind_combo.findData("wmts")
+    )
+    assert add_dialog.kind() == "wmts"
+    assert add_dialog.version_combo.currentText() == "1.0.0"
+    add_dialog.crs_combo.setCurrentText("EPSG:3857")
+    add_dialog.format_combo.setCurrentText("image/jpeg")
+    add_dialog.layers_list.item(1).setCheckState(Qt.CheckState.Unchecked)
+    add_dialog.accept()
+    assert add_dialog.result() == QDialog.DialogCode.Accepted
+    assert [item.name for item in add_dialog.selected_layers()] == [
+        "gdx2:field"
+    ]
+    saved_options = add_dialog.options()
+    assert saved_options.crs == "EPSG:3857"
+    assert saved_options.format == "image/jpeg"
+    assert saved_options.version == "1.0.0"
+    assert load_layer_add_options(
+        "wmts", temporary_settings
+    ) == saved_options
+    add_dialog.deleteLater()
+
+sld_dialog = SldEditorDialog("roads", "<StyledLayerDescriptor/>", menu_tab)
+assert sld_dialog.windowTitle() == "Редактирование SLD"
+assert sld_dialog.sld_text() == "<StyledLayerDescriptor/>"
+sld_dialog.editor.setPlainText("<StyledLayerDescriptor/>\n")
+assert sld_dialog.sld_text().endswith("\n")
+sld_dialog.deleteLater()
+
+captured_preview_urls = []
+original_panel_preview = panel._open_preview_url
+original_panel_connected = panel._connected
+original_panel_client = panel._client
+original_panel_layers = panel.layers_tab.layers()
+panel._open_preview_url = (
+    lambda url, tab, name: captured_preview_urls.append((url, name)) or True
+)
+panel._connected = True
+panel._client = client
+try:
+    panel._on_layer_preview_requested(vector_layer)
+    panel._on_layer_group_preview_requested(
+        LayerGroupInfo(
+            name="gdx2:group",
+            crs="EPSG:4326",
+            bbox="1, 2, 3, 4",
+        )
+    )
+    preview_layer = LayerInfo(
+        name="gdx2:field",
+        workspace="gdx2",
+        title="Месторождения",
+        type="Векторный",
+        srs="EPSG:3857",
+        latlon_bbox=[10.0, 20.0, 30.0, 40.0],
+        default_style="polygon",
+        styles=["polygon"],
+    )
+    panel.layers_tab.set_layers([preview_layer])
+    panel._on_style_preview_requested(
+        StyleInfo(name="polygon", workspace="gdx2")
+    )
+finally:
+    panel._open_preview_url = original_panel_preview
+    panel._connected = original_panel_connected
+    panel._client = original_panel_client
+    panel.layers_tab.set_layers(original_panel_layers)
+assert len(captured_preview_urls) == 3, captured_preview_urls
+assert "LAYERS=gdx2%3Afield" in captured_preview_urls[0][0]
+assert "REQUEST=GetMap" in captured_preview_urls[0][0]
+assert "LAYERS=gdx2%3Agroup" in captured_preview_urls[1][0]
+assert "BBOX=1%2C2%2C3%2C4" in captured_preview_urls[1][0]
+assert "BBOX=10%2C20%2C30%2C40" in captured_preview_urls[2][0]
+assert "STYLES=polygon" in captured_preview_urls[2][0]
 
 try:
     create_ows_layer(client, raster_layer, "wfs")
@@ -1600,6 +1772,28 @@ assert fonts_tab.refresh_button.text() == "Refresh"
 assert styles_tab.search_edit.placeholderText() == (
     "Quick search in styles…"
 )
+assert styles_tab.style_button.text() == "Style"
+assert [
+    action.text() for action in styles_tab.style_button.menu().actions()
+] == [
+    "Import SLD…",
+    "Edit SLD…",
+    "Copy style…",
+    "Set as default…",
+    "Preview style…",
+], [action.text() for action in styles_tab.style_button.menu().actions()]
+english_layers_menu = layers_tab._create_context_menu(
+    layers_tab._layer_at_row(0)
+)
+assert [action.text() for action in english_layers_menu.actions()] == [
+    "Add",
+    "Preview (GetMap)",
+    "Export",
+]
+assert [
+    action.text()
+    for action in english_layers_menu.actions()[0].menu().actions()
+] == ["As WMS", "As WFS", "As WMTS", "With options…"]
 assert workspaces_tab.search_edit.placeholderText() == (
     "Quick search in workspaces…"
 )

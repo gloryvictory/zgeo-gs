@@ -37,6 +37,8 @@ class LayersTab(QWidget):
 
     refresh_requested = pyqtSignal()
     add_layer_requested = pyqtSignal(object, str)
+    layer_add_options_requested = pyqtSignal(object, str)
+    preview_requested = pyqtSignal(object)
 
     COLUMNS = (
         ("Слой", 170),
@@ -118,7 +120,7 @@ class LayersTab(QWidget):
             QAbstractItemView.SelectionBehavior.SelectRows
         )
         self.table.setSelectionMode(
-            QAbstractItemView.SelectionMode.SingleSelection
+            QAbstractItemView.SelectionMode.ExtendedSelection
         )
         self.table.setEditTriggers(
             QAbstractItemView.EditTrigger.NoEditTriggers
@@ -265,6 +267,23 @@ class LayersTab(QWidget):
 
     # ----------------------------------------------------- контекстное меню
 
+    def layers(self) -> List[LayerInfo]:
+        """Загруженные слои GeoServer (для предпросмотра и действий)."""
+
+        return list(self._layers)
+
+    def selected_layers(self) -> List[LayerInfo]:
+        """Все выбранные пользователем слои в порядке строк таблицы."""
+
+        selected = []
+        seen = set()
+        for index in self.table.selectionModel().selectedRows():
+            layer = self._layer_at_row(index.row())
+            if layer is not None and id(layer) not in seen:
+                seen.add(id(layer))
+                selected.append(layer)
+        return selected
+
     def _layer_at_row(self, row: int) -> Optional[LayerInfo]:
         if row < 0 or row >= self.table.rowCount():
             return None
@@ -302,6 +321,28 @@ class LayersTab(QWidget):
         self.add_wfs_action = actions["wfs"]
         self.add_wmts_action = actions["wmts"]
 
+        options_action = add_menu.addAction("С параметрами…")
+        options_action.setToolTip(
+            "Выбрать CRS, формат и версию OWS и добавить один или "
+            "несколько отмеченных слоёв"
+        )
+        options_action.triggered.connect(
+            lambda _checked=False, current=layer, k="wms": (
+                self.layer_add_options_requested.emit(
+                    self.selected_layers() or [current], k
+                )
+            )
+        )
+        preview_action = menu.addAction("Предпросмотр (GetMap)")
+        preview_action.setToolTip(
+            "Открыть изображение WMS GetMap слоя в браузере"
+        )
+        preview_action.triggered.connect(
+            lambda _checked=False, current=layer: (
+                self.preview_requested.emit(current)
+            )
+        )
+
         export_menu = menu.addMenu("Экспорт")
         export_menu.setEnabled(not self._loading)
         export_excel_action = export_menu.addAction("Excel")
@@ -319,7 +360,9 @@ class LayersTab(QWidget):
         if layer is None:
             return
         self.table.setCurrentCell(index.row(), 0)
-        self.table.selectRow(index.row())
+        selected_rows = self.table.selectionModel().selectedRows()
+        if index.row() not in {row.row() for row in selected_rows}:
+            self.table.selectRow(index.row())
         menu = self._create_context_menu(layer)
         menu.exec(self.table.viewport().mapToGlobal(pos))
 

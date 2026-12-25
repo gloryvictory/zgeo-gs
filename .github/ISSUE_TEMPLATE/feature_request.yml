@@ -1,0 +1,26 @@
+name: Feature request
+description: Предложить улучшение ZGeo-GS
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Задача или неудобство
+      description: Что сейчас мешает в работе с GeoServer из QGIS?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Предлагаемое решение
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Альтернативы и дополнительный контекст
+  - type: input
+    id: geoserver-version
+    attributes:
+      label: Версия GeoServer
+      placeholder: "2.25.2"

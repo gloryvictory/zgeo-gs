@@ -48,6 +48,17 @@ class BuildZipTest(unittest.TestCase):
         self.assertIn("zgeo_gs/layer_add.py", names)
         self.assertIn("zgeo_gs/wmts.py", names)
         self.assertIn("zgeo_gs/geoserver_client.py", names)
+        self.assertIn("zgeo_gs/geoserver_core/__init__.py", names)
+        self.assertIn("zgeo_gs/geoserver_core/styles.py", names)
+        self.assertIn("zgeo_gs/geoserver_core/gwc.py", names)
+        self.assertIn("zgeo_gs/panel_tasks.py", names)
+        self.assertIn("zgeo_gs/panel_actions.py", names)
+        self.assertIn("zgeo_gs/panel_builders.py", names)
+        self.assertIn("zgeo_gs/preview.py", names)
+        self.assertIn("zgeo_gs/layer_add_dialog.py", names)
+        self.assertIn("zgeo_gs/style_dialogs.py", names)
+        self.assertIn("zgeo_gs/README.en.md", names)
+        self.assertIn("zgeo_gs/CHANGELOG.md", names)
         self.assertIn("zgeo_gs/status_indicator.py", names)
         self.assertIn("zgeo_gs/README.md", names)
         self.assertIn("zgeo_gs/LICENSE", names)
@@ -62,6 +73,10 @@ class BuildZipTest(unittest.TestCase):
         )
         self.assertFalse(
             any(name.startswith("zgeo_gs/scripts/") for name in names),
+            names,
+        )
+        self.assertFalse(
+            any(name.startswith("zgeo_gs/docs/") for name in names),
             names,
         )
         self.assertFalse(

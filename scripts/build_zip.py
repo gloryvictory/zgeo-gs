@@ -26,6 +26,7 @@ from typing import Iterable, Optional, Set
 # Имена, которые не попадают в архив: тесты, сборка, кэши и локальные файлы.
 EXCLUDED_NAMES: Set[str] = {
     "__pycache__",
+    "docs",
     "dist",
     "scripts",
     "tests",
@@ -36,6 +37,7 @@ EXCLUDED_NAMES: Set[str] = {
     ".idea",
     ".vscode",
     ".empryo",
+    ".coveragerc",
     ".pytest_cache",
     ".ruff_cache",
     "ruff.toml",

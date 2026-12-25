@@ -1,0 +1,55 @@
+name: Integration GeoServer
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  PYTHONIOENCODING: utf-8
+  GEOSERVER_IMAGE: docker.osgeo.org/geoserver:2.25.2
+
+jobs:
+  integration:
+    name: GeoServer Docker integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Start GeoServer container
+        run: |
+          docker run -d --name geoserver -p 8080:8080 \
+            -e GEOSERVER_ADMIN_PASSWORD=geoserver \
+            -e SKIP_DEMO_DATA=false \
+            "$GEOSERVER_IMAGE"
+          for attempt in $(seq 1 90); do
+            if curl -fsS -u admin:geoserver \
+              http://127.0.0.1:8080/geoserver/rest/about/version.json >/dev/null; then
+              echo "GeoServer is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs geoserver
+          exit 1
+
+      - name: Run optional integration tests
+        env:
+          ZGEOGS_INTEGRATION_URL: http://127.0.0.1:8080/geoserver
+          ZGEOGS_INTEGRATION_LOGIN: admin
+          ZGEOGS_INTEGRATION_PASSWORD: geoserver
+        run: python -m unittest tests.test_geoserver_integration -v
+
+      - name: Stop GeoServer container
+        if: always()
+        run: docker rm -f geoserver || true

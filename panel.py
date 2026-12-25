@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from html import escape
-from typing import List, Optional
+from typing import Optional
 
-from qgis.core import QgsApplication, QgsMessageLog, QgsTask
+from qgis.core import QgsApplication, QgsMessageLog
 
 try:
     from qgis.core import Qgis
@@ -39,16 +39,27 @@ from .geoserver_client import (
     DEFAULT_PASSWORD,
     DEFAULT_SERVER,
     GeoServerClient,
-    GeoServerError,
     GeoServerInfo,
-    GwcCatalog,
-    LayerCatalog,
-    LayerGroupCatalog,
     LayerInfo,
-    ResourceCatalog,
-    StoreCatalog,
-    StyleCatalog,
-    WorkspaceCatalog,
+)
+from .panel_actions import PanelActionsMixin
+from .panel_builders import (
+    CONNECTED_COLOR,
+    ERROR_COLOR,
+    MUTED_COLOR,
+    WARNING_COLOR,
+    format_info_html,
+)
+from .panel_tasks import (
+    FontsTask,
+    GwcCacheTask,
+    InfoTask,
+    LayerGroupsTask,
+    LayersTask,
+    ResourcesTask,
+    StoresTask,
+    StylesTask,
+    WorkspacesTask,
 )
 from .fonts_tab import FontsTab
 from .gwc_tab import GwcTab
@@ -58,7 +69,6 @@ from .i18n import (
     normalize_language,
     set_language,
     toggle_language,
-    tr_format,
     tr_text,
 )
 from .layer_add import (
@@ -75,206 +85,13 @@ from .ui_i18n import mark_dynamic, translate_widget_tree
 from .version import read_plugin_version
 from .workspaces_tab import WorkspacesTab
 
-CONNECTED_COLOR = "#2e9e44"
-ERROR_COLOR = "#d9534f"
-WARNING_COLOR = "#b8860b"
-MUTED_COLOR = "#888888"
 
 SETTINGS_SERVER = "zgeogs/server"
 SETTINGS_LOGIN = "zgeogs/login"
 SETTINGS_LANGUAGE = "zgeogs/language"
 
 
-class InfoTask(QgsTask):
-    """Фоновый запрос информации из REST API GeoServer."""
-
-    def __init__(self, client: GeoServerClient) -> None:
-        super().__init__(tr_text("ZGeo-GS: запрос к GeoServer"))
-        self.client = client
-        self.info: Optional[GeoServerInfo] = None
-        self.error = ""
-
-    def run(self) -> bool:
-        try:
-            self.info = self.client.fetch_info()
-        except GeoServerError as error:
-            self.error = str(error)
-            return False
-        except Exception as error:  # noqa: BLE001 - задача не должна падать
-            self.error = "Непредвиденная ошибка: {}".format(error)
-            return False
-        return True
-
-
-class LayersTask(QgsTask):
-    """Фоновая загрузка слоёв и сведений о них."""
-
-    def __init__(self, client: GeoServerClient) -> None:
-        super().__init__(tr_text("ZGeo-GS: загрузка слоёв"))
-        self.client = client
-        self.catalog: Optional[LayerCatalog] = None
-        self.error = ""
-
-    def run(self) -> bool:
-        try:
-            self.catalog = self.client.fetch_layers()
-        except GeoServerError as error:
-            self.error = str(error)
-            return False
-        except Exception as error:  # noqa: BLE001 - задача не должна падать
-            self.error = "Непредвиденная ошибка: {}".format(error)
-            return False
-        return True
-
-
-class FontsTask(QgsTask):
-    """Фоновая загрузка списка шрифтов GeoServer."""
-
-    def __init__(self, client: GeoServerClient) -> None:
-        super().__init__(tr_text("ZGeo-GS: загрузка шрифтов"))
-        self.client = client
-        self.fonts: Optional[List[str]] = None
-        self.error = ""
-
-    def run(self) -> bool:
-        try:
-            self.fonts = self.client.fetch_fonts()
-        except GeoServerError as error:
-            self.error = str(error)
-            return False
-        except Exception as error:  # noqa: BLE001 - задача не должна падать
-            self.error = "Непредвиденная ошибка: {}".format(error)
-            return False
-        return True
-
-
-class StylesTask(QgsTask):
-    """Фоновая загрузка стилей GeoServer и сведений о них."""
-
-    def __init__(self, client: GeoServerClient) -> None:
-        super().__init__(tr_text("ZGeo-GS: загрузка стилей"))
-        self.client = client
-        self.catalog: Optional[StyleCatalog] = None
-        self.error = ""
-
-    def run(self) -> bool:
-        try:
-            self.catalog = self.client.fetch_styles()
-        except GeoServerError as error:
-            self.error = str(error)
-            return False
-        except Exception as error:  # noqa: BLE001 - задача не должна падать
-            self.error = "Непредвиденная ошибка: {}".format(error)
-            return False
-        return True
-
-
-class WorkspacesTask(QgsTask):
-    """Фоновая загрузка рабочих областей GeoServer и сведений о них."""
-
-    def __init__(self, client: GeoServerClient) -> None:
-        super().__init__(tr_text("ZGeo-GS: загрузка рабочих областей"))
-        self.client = client
-        self.catalog: Optional[WorkspaceCatalog] = None
-        self.error = ""
-
-    def run(self) -> bool:
-        try:
-            self.catalog = self.client.fetch_workspaces()
-        except GeoServerError as error:
-            self.error = str(error)
-            return False
-        except Exception as error:  # noqa: BLE001 - задача не должна падать
-            self.error = "Непредвиденная ошибка: {}".format(error)
-            return False
-        return True
-
-
-class StoresTask(QgsTask):
-    """Фоновая загрузка хранилищ GeoServer и сведений о них."""
-
-    def __init__(self, client: GeoServerClient) -> None:
-        super().__init__(tr_text("ZGeo-GS: загрузка хранилищ"))
-        self.client = client
-        self.catalog: Optional[StoreCatalog] = None
-        self.error = ""
-
-    def run(self) -> bool:
-        try:
-            self.catalog = self.client.fetch_stores()
-        except GeoServerError as error:
-            self.error = str(error)
-            return False
-        except Exception as error:  # noqa: BLE001 - задача не должна падать
-            self.error = "Непредвиденная ошибка: {}".format(error)
-            return False
-        return True
-
-
-class LayerGroupsTask(QgsTask):
-    """Фоновая загрузка групп слоёв GeoServer и сведений о них."""
-
-    def __init__(self, client: GeoServerClient) -> None:
-        super().__init__(tr_text("ZGeo-GS: загрузка групп слоёв"))
-        self.client = client
-        self.catalog: Optional[LayerGroupCatalog] = None
-        self.error = ""
-
-    def run(self) -> bool:
-        try:
-            self.catalog = self.client.fetch_layer_groups()
-        except GeoServerError as error:
-            self.error = str(error)
-            return False
-        except Exception as error:  # noqa: BLE001 - задача не должна падать
-            self.error = "Непредвиденная ошибка: {}".format(error)
-            return False
-        return True
-
-
-class ResourcesTask(QgsTask):
-    """Фоновая загрузка ресурсов GeoServer (типов объектов и покрытий)."""
-
-    def __init__(self, client: GeoServerClient) -> None:
-        super().__init__(tr_text("ZGeo-GS: загрузка ресурсов"))
-        self.client = client
-        self.catalog: Optional[ResourceCatalog] = None
-        self.error = ""
-
-    def run(self) -> bool:
-        try:
-            self.catalog = self.client.fetch_resources()
-        except GeoServerError as error:
-            self.error = str(error)
-            return False
-        except Exception as error:  # noqa: BLE001 - задача не должна падать
-            self.error = "Непредвиденная ошибка: {}".format(error)
-            return False
-        return True
-
-
-class GwcCacheTask(QgsTask):
-    """Фоновая загрузка слоёв, gridsets и квоты GeoWebCache."""
-
-    def __init__(self, client: GeoServerClient) -> None:
-        super().__init__(tr_text("ZGeo-GS: загрузка кэша GWC"))
-        self.client = client
-        self.catalog: Optional[GwcCatalog] = None
-        self.error = ""
-
-    def run(self) -> bool:
-        try:
-            self.catalog = self.client.fetch_gwc_cache()
-        except GeoServerError as error:
-            self.error = str(error)
-            return False
-        except Exception as error:  # noqa: BLE001 - задача не должна падать
-            self.error = "Непредвиденная ошибка: {}".format(error)
-            return False
-        return True
-
-
-class ZGeoGsPanel(QDockWidget):
+class ZGeoGsPanel(PanelActionsMixin, QDockWidget):
     """Док-панель с вкладками GeoServer и переключением языка En/Ru."""
 
     connection_changed = pyqtSignal(bool, str)
@@ -362,6 +179,12 @@ class ZGeoGsPanel(QDockWidget):
         self.layers_tab.add_layer_requested.connect(
             self._on_add_layer_requested
         )
+        self.layers_tab.layer_add_options_requested.connect(
+            self._on_add_layer_options_requested
+        )
+        self.layers_tab.preview_requested.connect(
+            self._on_layer_preview_requested
+        )
         self._tabs.addTab(self.layers_tab, "Слои")
         self.fonts_tab = FontsTab(self)
         self.fonts_tab.refresh_requested.connect(
@@ -371,6 +194,12 @@ class ZGeoGsPanel(QDockWidget):
         self.styles_tab = StylesTab(self)
         self.styles_tab.refresh_requested.connect(
             self._on_styles_refresh_clicked
+        )
+        self.styles_tab.preview_requested.connect(
+            self._on_style_preview_requested
+        )
+        self.styles_tab.default_style_requested.connect(
+            self._on_default_style_requested
         )
         self._tabs.addTab(self.styles_tab, "Стили")
         self.workspaces_tab = WorkspacesTab(self)
@@ -386,6 +215,9 @@ class ZGeoGsPanel(QDockWidget):
         self.layer_groups_tab = LayerGroupsTab(self)
         self.layer_groups_tab.refresh_requested.connect(
             self._on_layer_groups_refresh_clicked
+        )
+        self.layer_groups_tab.preview_requested.connect(
+            self._on_layer_group_preview_requested
         )
         self._tabs.addTab(self.layer_groups_tab, "Группы слоёв")
         self.resources_tab = ResourcesTab(self)
@@ -899,6 +731,7 @@ class ZGeoGsPanel(QDockWidget):
         self.layers_tab.set_message(
             "добавлен {}: {}".format(label, added_name), CONNECTED_COLOR
         )
+
 
     def _start_layers_load(self) -> None:
         client = self._client
@@ -1766,195 +1599,7 @@ class ZGeoGsPanel(QDockWidget):
         self.info_view.setHtml(self._info_html(info))
 
     def _info_html(self, info: GeoServerInfo) -> str:
-        parts = [
-            "<html><body style='font-family: sans-serif; font-size: 10pt;'>",
-            "<h2 style='margin-top:0;'>GeoServer</h2>",
-            "<table cellspacing='0' cellpadding='4' "
-            "style='border-collapse: collapse;'>",
-        ]
-
-        rows = (
-            (tr_text("Сервер"), info.server_url),
-            (tr_text("Версия GeoServer"), info.version.get("Version", "")),
-            (tr_text("Git-ревизия"), info.version.get("Git-Revision", "")),
-            (tr_text("Сборка"), info.version.get("Build-Timestamp", "")),
-            ("Java", info.version.get("Java-Version", "")),
-            (
-                tr_text("Операционная система"),
-                info.version.get("Operating-System", ""),
-            ),
-            (tr_text("Обновлено"), self._format_time(info)),
-        )
-        for label, value in rows:
-            if not value:
-                continue
-            parts.append(
-                "<tr><td style='color:{}; padding-right:14px;'>{}</td>"
-                "<td><b>{}</b></td></tr>".format(
-                    MUTED_COLOR, escape(label), escape(value)
-                )
-            )
-        parts.append("</table>")
-
-        parts.append("<h3>{}</h3>".format(tr_text("Компоненты и состояние")))
-        if info.status:
-            if all(status == "—" for _, status in info.status):
-                shown = [name for name, _ in info.status[:50]]
-                parts.append(
-                    "<p>{}</p>".format(
-                        ", ".join(escape(name) for name in shown)
-                    )
-                )
-                if len(info.status) > len(shown):
-                    parts.append(
-                        "<p style='color:{}'>{}</p>".format(
-                            MUTED_COLOR,
-                            escape(
-                                tr_format(
-                                    "… и ещё {}.",
-                                    len(info.status) - len(shown),
-                                )
-                            ),
-                        )
-                    )
-                parts.append(
-                    "<p style='color:{}'>{}</p>".format(
-                        MUTED_COLOR,
-                        escape(
-                            tr_text(
-                                "Сервер вернул список компонентов "
-                                "без детального статуса."
-                            )
-                        ),
-                    )
-                )
-            else:
-                parts.append(
-                    "<table cellspacing='0' cellpadding='4' "
-                    "style='border-collapse: collapse;'>"
-                )
-                for name, status in info.status:
-                    normalized = status.strip().upper()
-                    if normalized in (
-                        "OK",
-                        "AVAILABLE",
-                        "RUNNING",
-                        "READY",
-                        "STARTED",
-                    ):
-                        color = CONNECTED_COLOR
-                    elif normalized in (
-                        "ERROR",
-                        "FAILED",
-                        "DOWN",
-                        "UNAVAILABLE",
-                        "STOPPED",
-                    ):
-                        color = ERROR_COLOR
-                    else:
-                        color = MUTED_COLOR
-                    parts.append(
-                        "<tr><td style='padding-right:14px;'>{}</td>"
-                        "<td style='color:{}'><b>{}</b></td></tr>".format(
-                            escape(name), color, escape(status)
-                        )
-                    )
-                parts.append("</table>")
-        else:
-            parts.append(
-                "<p style='color:{}'>{}</p>".format(
-                    MUTED_COLOR, escape(tr_text("Состояние не получено."))
-                )
-            )
-
-        parts.append(
-            "<h3>{} "
-            "<span style='color:{}; font-weight:normal;'>({})</span></h3>".format(
-                escape(tr_text("Рабочие области")),
-                MUTED_COLOR,
-                len(info.workspaces),
-            )
-        )
-        if info.workspaces:
-            shown = info.workspaces[:100]
-            parts.append(
-                "<p>{}</p>".format(
-                    ", ".join(escape(name) for name in shown)
-                )
-            )
-            if len(info.workspaces) > len(shown):
-                parts.append(
-                    "<p style='color:{}'>{}</p>".format(
-                        MUTED_COLOR,
-                        escape(
-                            tr_format(
-                                "… и ещё {}.",
-                                len(info.workspaces) - len(shown),
-                            )
-                        ),
-                    )
-                )
-        else:
-            parts.append(
-                "<p style='color:{}'>{}</p>".format(
-                    MUTED_COLOR,
-                    escape(tr_text("Рабочие области не найдены.")),
-                )
-            )
-
-        parts.append(
-            "<h3>{} "
-            "<span style='color:{}; font-weight:normal;'>({})</span></h3>".format(
-                escape(tr_text("Слои")), MUTED_COLOR, len(info.layers)
-            )
-        )
-        if info.layers:
-            shown = info.layers[:200]
-            parts.append(
-                "<p style='font-family: monospace;'>{}</p>".format(
-                    "<br>".join(escape(name) for name in shown)
-                )
-            )
-            if len(info.layers) > len(shown):
-                parts.append(
-                    "<p style='color:{}'>{}</p>".format(
-                        MUTED_COLOR,
-                        escape(
-                            tr_format(
-                                "… и ещё {}.",
-                                len(info.layers) - len(shown),
-                            )
-                        ),
-                    )
-                )
-        else:
-            parts.append(
-                "<p style='color:{}'>{}</p>".format(
-                    MUTED_COLOR, escape(tr_text("Слои не найдены."))
-                )
-            )
-
-        if info.warnings:
-            parts.append(
-                "<h3>{}</h3><ul>".format(escape(tr_text("Предупреждения")))
-            )
-            for warning in info.warnings:
-                parts.append(
-                    "<li style='color:#b8860b;'>{}</li>".format(
-                        escape(tr_text(warning))
-                    )
-                )
-            parts.append("</ul>")
-
-        parts.append(
-            "<p style='color:{}; font-size:9pt;'>REST: GET "
-            "/rest/about/version.json, /rest/about/status.json, "
-            "/rest/workspaces.json, /rest/layers.json</p>".format(
-                MUTED_COLOR
-            )
-        )
-        parts.append("</body></html>")
-        return "".join(parts)
+        return format_info_html(info, self._format_time(info))
 
     # ------------------------------------------------------------ cleanup
 

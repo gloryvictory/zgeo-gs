@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import List, Optional, Sequence
 
 from qgis.PyQt.QtCore import QTimer, Qt, pyqtSignal
@@ -12,6 +13,7 @@ from qgis.PyQt.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
@@ -26,6 +28,7 @@ from qgis.PyQt.QtWidgets import (
 from .geoserver_client import GeoServerError, StyleInfo
 from .i18n import tr_format, tr_text
 from .layer_export import suggested_filename, write_html, write_xlsx
+from .style_dialogs import SldEditorDialog
 from .style_export import save_style_sld, suggested_sld_filename
 from .ui_i18n import mark_dynamic, translate_widget_tree
 
@@ -38,6 +41,8 @@ class StylesTab(QWidget):
     """Вкладка со списком стилей, доступных в GeoServer."""
 
     refresh_requested = pyqtSignal()
+    preview_requested = pyqtSignal(object)
+    default_style_requested = pyqtSignal(object)
 
     COLUMNS = (
         ("Стиль", 190),
@@ -150,6 +155,47 @@ class StylesTab(QWidget):
         self.export_sld_action.triggered.connect(self._export_sld)
         self.export_button.setMenu(menu)
         bottom.addWidget(self.export_button)
+
+        self.style_button = QPushButton("Стиль", self)
+        self.style_button.setToolTip(
+            "Импорт, редактирование, копирование и предпросмотр стиля"
+        )
+        style_menu = QMenu(self.style_button)
+        self.import_style_action = style_menu.addAction("Импорт SLD…")
+        self.import_style_action.setToolTip(
+            "Создать стиль GeoServer из файла SLD или обновить существующий"
+        )
+        self.edit_style_action = style_menu.addAction("Редактировать SLD…")
+        self.edit_style_action.setToolTip(
+            "Загрузить SLD выбранного стиля, отредактировать и сохранить"
+        )
+        self.copy_style_action = style_menu.addAction("Копировать стиль…")
+        self.copy_style_action.setToolTip(
+            "Создать копию выбранного стиля под новым именем"
+        )
+        self.default_style_action = style_menu.addAction(
+            "Назначить по умолчанию…"
+        )
+        self.default_style_action.setToolTip(
+            "Назначить выбранный стиль стилем по умолчанию для слоя"
+        )
+        self.preview_style_action = style_menu.addAction(
+            "Предпросмотр стиля…"
+        )
+        self.preview_style_action.setToolTip(
+            "Открыть предпросмотр стиля через WMS GetMap"
+        )
+        self.import_style_action.triggered.connect(self._import_style_sld)
+        self.edit_style_action.triggered.connect(self._edit_style_sld)
+        self.copy_style_action.triggered.connect(self._copy_style_sld)
+        self.default_style_action.triggered.connect(
+            self._request_default_style
+        )
+        self.preview_style_action.triggered.connect(
+            self._request_style_preview
+        )
+        self.style_button.setMenu(style_menu)
+        bottom.addWidget(self.style_button)
 
         layout.addLayout(bottom)
         translate_widget_tree(self)
@@ -341,8 +387,24 @@ class StylesTab(QWidget):
 
     # ----------------------------------------------------- контекстное меню
 
-    def _create_context_menu(self) -> QMenu:
+    def _create_context_menu(
+        self, style: Optional[StyleInfo] = None
+    ) -> QMenu:
         menu = QMenu(self)
+        has_style = style is not None
+        import_action = menu.addAction("Импорт SLD…")
+        edit_action = menu.addAction("Редактировать SLD…")
+        copy_action = menu.addAction("Копировать стиль…")
+        default_action = menu.addAction("Назначить по умолчанию…")
+        preview_action = menu.addAction("Предпросмотр стиля…")
+        import_action.triggered.connect(self._import_style_sld)
+        edit_action.triggered.connect(self._edit_style_sld)
+        copy_action.triggered.connect(self._copy_style_sld)
+        default_action.triggered.connect(self._request_default_style)
+        preview_action.triggered.connect(self._request_style_preview)
+        for action in (edit_action, copy_action, default_action, preview_action):
+            action.setEnabled(has_style)
+        menu.addSeparator()
         export_menu = menu.addMenu("Экспорт")
         export_menu.setEnabled(not self._loading)
         export_excel_action = export_menu.addAction("Excel")
@@ -360,7 +422,7 @@ class StylesTab(QWidget):
             return
         self.table.setCurrentCell(index.row(), 0)
         self.table.selectRow(index.row())
-        menu = self._create_context_menu()
+        menu = self._create_context_menu(self._selected_style())
         menu.exec(self.table.viewport().mapToGlobal(pos))
 
     # --------------------------------------------------------------- экспорт
@@ -462,6 +524,251 @@ class StylesTab(QWidget):
             tr_text("ZGeo-GS — экспорт"),
             tr_format("Файл сохранён:\n{}", path),
         )
+
+    # --------------------------------------------------- редактирование SLD
+
+    def _require_client(self, title: str):
+        client = self._client
+        if client is None:
+            QMessageBox.warning(
+                self,
+                tr_text(title),
+                tr_text(
+                    "Сначала подключитесь к GeoServer на вкладке «Соединение»."
+                ),
+            )
+        return client
+
+    def _choose_workspace(self, title: str) -> Optional[str]:
+        workspaces = sorted(
+            {style.workspace for style in self._styles if style.workspace}
+        )
+        choices = [""] + workspaces
+        value, accepted = QInputDialog.getItem(
+            self,
+            tr_text(title),
+            tr_text(
+                "Рабочая область (пусто — глобальный стиль):"
+            ),
+            choices,
+            0,
+            True,
+        )
+        if not accepted:
+            return None
+        return value.strip()
+
+    def _confirm_overwrite(self, name: str) -> bool:
+        answer = QMessageBox.question(
+            self,
+            tr_text("Перезапись стиля"),
+            tr_format(
+                "Перезаписать стиль «{}», если он уже существует?", name
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    @staticmethod
+    def _decode_sld(raw: bytes) -> str:
+        for encoding in ("utf-8-sig", "cp1251", "latin-1"):
+            try:
+                return raw.decode(encoding)
+            except UnicodeDecodeError:
+                continue
+        return raw.decode("utf-8", errors="replace")
+
+    def _finish_style_change(self, name: str, message: str) -> None:
+        self.set_message("стиль сохранён: {}".format(name), CONNECTED_COLOR)
+        QMessageBox.information(
+            self, tr_text("ZGeo-GS — стиль"), tr_text(message)
+        )
+        self.refresh_requested.emit()
+
+    def _show_style_error(self, title: str, prefix: str, error: Exception) -> None:
+        text = str(error)
+        self.set_message("{}: {}".format(prefix, text), ERROR_COLOR)
+        QMessageBox.warning(
+            self,
+            tr_text(title),
+            tr_format(tr_text(prefix) + ":\n{}", tr_text(text)),
+        )
+
+    def _import_style_sld(self) -> None:
+        client = self._require_client("ZGeo-GS — импорт стиля")
+        if client is None:
+            return
+        path, _selected = QFileDialog.getOpenFileName(
+            self,
+            tr_text("Импорт стиля из SLD"),
+            "",
+            "SLD (*.sld *.xml);;Все файлы (*)",
+        )
+        if not path:
+            return
+        try:
+            content = Path(path).read_bytes()
+        except OSError as error:
+            self._show_style_error(
+                "ZGeo-GS — импорт стиля",
+                "Не удалось прочитать файл SLD",
+                error,
+            )
+            return
+        default_name = Path(path).stem
+        name, accepted = QInputDialog.getText(
+            self,
+            tr_text("Имя нового стиля"),
+            tr_text("Имя стиля в GeoServer:"),
+            text=default_name,
+        )
+        if not accepted or not name.strip():
+            return
+        name = name.strip()
+        workspace = self._choose_workspace("Рабочая область стиля")
+        if workspace is None:
+            return
+        overwrite = self._confirm_overwrite(name)
+        try:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                client.upload_style_sld(
+                    name, workspace, content, overwrite=overwrite
+                )
+            finally:
+                QApplication.restoreOverrideCursor()
+        except (GeoServerError, ValueError, OSError) as error:
+            self._show_style_error(
+                "ZGeo-GS — импорт стиля",
+                "Не удалось импортировать SLD",
+                error,
+            )
+            return
+        self._finish_style_change(
+            name, "Стиль «{}» импортирован из SLD.".format(name)
+        )
+
+    def _edit_style_sld(self) -> None:
+        style = self._selected_style()
+        if style is None:
+            QMessageBox.information(
+                self,
+                tr_text("ZGeo-GS — стиль"),
+                tr_text("Выберите стиль в таблице для редактирования."),
+            )
+            return
+        client = self._require_client("ZGeo-GS — редактирование стиля")
+        if client is None:
+            return
+        try:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                raw = client.fetch_style_sld(style.name, style.workspace)
+            finally:
+                QApplication.restoreOverrideCursor()
+        except (GeoServerError, OSError) as error:
+            self._show_style_error(
+                "ZGeo-GS — редактирование стиля",
+                "Не удалось загрузить SLD",
+                error,
+            )
+            return
+        dialog = SldEditorDialog(style.name, self._decode_sld(raw), self)
+        if dialog.exec() != SldEditorDialog.DialogCode.Accepted:
+            return
+        try:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                client.upload_style_sld(
+                    style.name,
+                    style.workspace,
+                    dialog.sld_text(),
+                    overwrite=True,
+                )
+            finally:
+                QApplication.restoreOverrideCursor()
+        except (GeoServerError, ValueError, OSError) as error:
+            self._show_style_error(
+                "ZGeo-GS — редактирование стиля",
+                "Не удалось сохранить SLD",
+                error,
+            )
+            return
+        self._finish_style_change(
+            style.name, "Стиль «{}» обновлён.".format(style.name)
+        )
+
+    def _copy_style_sld(self) -> None:
+        style = self._selected_style()
+        if style is None:
+            QMessageBox.information(
+                self,
+                tr_text("ZGeo-GS — стиль"),
+                tr_text("Выберите стиль в таблице для копирования."),
+            )
+            return
+        client = self._require_client("ZGeo-GS — копирование стиля")
+        if client is None:
+            return
+        new_name, accepted = QInputDialog.getText(
+            self,
+            tr_text("Копирование стиля"),
+            tr_text("Имя нового стиля:"),
+            text=style.name + "_copy",
+        )
+        if not accepted or not new_name.strip():
+            return
+        new_name = new_name.strip()
+        workspace = self._choose_workspace("Рабочая область нового стиля")
+        if workspace is None:
+            return
+        overwrite = self._confirm_overwrite(new_name)
+        try:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                client.copy_style_sld(
+                    style,
+                    new_name,
+                    target_workspace=workspace,
+                    overwrite=overwrite,
+                )
+            finally:
+                QApplication.restoreOverrideCursor()
+        except (GeoServerError, ValueError, OSError) as error:
+            self._show_style_error(
+                "ZGeo-GS — копирование стиля",
+                "Не удалось скопировать стиль",
+                error,
+            )
+            return
+        self._finish_style_change(
+            new_name, "Стиль «{}» скопирован.".format(new_name)
+        )
+
+    def _request_default_style(self) -> None:
+        style = self._selected_style()
+        if style is None:
+            QMessageBox.information(
+                self,
+                tr_text("ZGeo-GS — стиль по умолчанию"),
+                tr_text(
+                    "Выберите стиль в таблице, чтобы назначить его по умолчанию."
+                ),
+            )
+            return
+        self.default_style_requested.emit(style)
+
+    def _request_style_preview(self) -> None:
+        style = self._selected_style()
+        if style is None:
+            QMessageBox.information(
+                self,
+                tr_text("ZGeo-GS — предпросмотр стиля"),
+                tr_text("Выберите стиль в таблице для предпросмотра."),
+            )
+            return
+        self.preview_requested.emit(style)
 
     def _table_data(self):
         headers = [

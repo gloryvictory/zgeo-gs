@@ -234,6 +234,66 @@ class I18nTest(unittest.TestCase):
         i18n.set_language("ru")
         self.assertEqual(i18n.tr_text(source), source)
 
+    def test_new_style_and_layer_dialog_messages_are_translated(self):
+        keys = (
+            "Стиль",
+            "Импорт SLD…",
+            "Редактировать SLD…",
+            "Копировать стиль…",
+            "Назначить по умолчанию…",
+            "Предпросмотр стиля…",
+            "Редактирование SLD",
+            "Добавление слоёв GeoServer",
+            "Способ добавления:",
+            "Система координат (CRS):",
+            "Формат:",
+            "Версия:",
+            "С параметрами…",
+            "Предпросмотр (GetMap)",
+        )
+        for key in keys:
+            self.assertIn(key, i18n._EN)
+            self.assertNotRegex(i18n._EN[key], CYRILLIC)
+        original = i18n.set_language("en")
+        try:
+            cases = {
+                "добавлено слоёв (WMS): 2": "layers added (WMS): 2",
+                "стиль сохранён: roads": "style saved: roads",
+                "стиль roads назначен слою cite:roads": (
+                    "style roads set as default for layer cite:roads"
+                ),
+                "открыт предпросмотр: topp:states": (
+                    "preview opened: topp:states"
+                ),
+            }
+            for source, expected in cases.items():
+                translated = i18n.tr_text(source)
+                self.assertEqual(translated, expected)
+                self.assertNotRegex(translated, CYRILLIC)
+            for source, expected_start in (
+                (
+                    "не удалось добавить слои: topp:states: "
+                    "Сервер вернул ошибку HTTP 500.",
+                    "Failed to add layers:",
+                ),
+                (
+                    "не удалось назначить стиль: "
+                    "Сервер вернул ошибку HTTP 500.",
+                    "Failed to set default style:",
+                ),
+                (
+                    "не удалось открыть браузер для предпросмотра: topp:states",
+                    "failed to open the browser for preview:",
+                ),
+            ):
+                translated = i18n.tr_text(source)
+                self.assertTrue(
+                    translated.startswith(expected_start), translated
+                )
+                self.assertNotRegex(translated, CYRILLIC)
+        finally:
+            i18n.set_language(original)
+
     def test_new_tab_static_labels_exist_in_dictionary(self):
         files = (
             "table_tab.py",

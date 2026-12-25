@@ -106,7 +106,9 @@ def _select_style(layer_element: ElementTree.Element) -> str:
 
 
 def _select_format(
-    layer_element: ElementTree.Element, layer_name: str
+    layer_element: ElementTree.Element,
+    layer_name: str,
+    preferred: str = "",
 ) -> str:
     formats = [
         (child.text or "").strip()
@@ -122,6 +124,11 @@ def _select_format(
                 layer_name
             )
         )
+    wanted_format = (preferred or "").strip().lower()
+    if wanted_format:
+        for fmt in image_formats:
+            if fmt.lower() == wanted_format:
+                return fmt
     preferred = ("image/png", "image/jpeg", "image/webp", "image/gif")
     for wanted in preferred:
         for fmt in image_formats:
@@ -158,7 +165,10 @@ def _select_tile_matrix_set(
 
 
 def parse_wmts_capabilities(
-    xml_data, layer_name: str, preferred_srs: str = ""
+    xml_data,
+    layer_name: str,
+    preferred_srs: str = "",
+    preferred_format: str = "",
 ) -> WmtsLayerSettings:
     """Выбрать параметры слоя из XML WMTS capabilities."""
 
@@ -194,7 +204,7 @@ def parse_wmts_capabilities(
         )
 
     style = _select_style(layer_element)
-    image_format = _select_format(layer_element, layer_name)
+    image_format = _select_format(layer_element, layer_name, preferred_format)
     tile_matrix_set, crs = _select_tile_matrix_set(
         layer_element, tms_crs, preferred_srs
     )
@@ -214,6 +224,7 @@ def fetch_wmts_layer(
     password: str = "",
     preferred_srs: str = "",
     timeout: float = DEFAULT_WMTS_TIMEOUT,
+    preferred_format: str = "",
 ) -> WmtsLayerSettings:
     """Запросить WMTS capabilities GeoWebCache и выбрать параметры слоя."""
 
@@ -254,4 +265,6 @@ def fetch_wmts_layer(
             "Не удалось получить WMTS capabilities: {}".format(reason)
         ) from error
 
-    return parse_wmts_capabilities(data, layer_name, preferred_srs)
+    return parse_wmts_capabilities(
+        data, layer_name, preferred_srs, preferred_format
+    )

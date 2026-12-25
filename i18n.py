@@ -632,6 +632,116 @@ _EN: dict[str, str] = {
     "ZGeo-GS: загрузка групп слоёв": "ZGeo-GS: loading layer groups",
     "ZGeo-GS: загрузка ресурсов": "ZGeo-GS: loading resources",
     "ZGeo-GS: загрузка кэша GWC": "ZGeo-GS: loading GWC cache",
+    "С параметрами…": "With options…",
+    "Выбрать CRS, формат и версию OWS и добавить один или несколько отмеченных слоёв": (
+        "Choose CRS, OWS format and version, and add one or more checked layers"
+    ),
+    "Предпросмотр (GetMap)": "Preview (GetMap)",
+    "Открыть изображение WMS GetMap слоя в браузере": (
+        "Open the layer WMS GetMap image in the browser"
+    ),
+    "Открыть изображение WMS GetMap группы слоёв в браузере": (
+        "Open the layer group WMS GetMap image in the browser"
+    ),
+    "Добавление слоёв GeoServer": "Add GeoServer layers",
+    "Способ добавления:": "Add method:",
+    "Система координат (CRS):": "Coordinate reference system (CRS):",
+    "Формат:": "Format:",
+    "Версия:": "Version:",
+    "Отметьте слои, которые нужно добавить в проект:": (
+        "Check the layers to add to the project:"
+    ),
+    "Импорт, редактирование, копирование и предпросмотр стиля": (
+        "Import, edit, copy and preview a style"
+    ),
+    "Импорт SLD…": "Import SLD…",
+    "Создать стиль GeoServer из файла SLD или обновить существующий": (
+        "Create a GeoServer style from an SLD file or update an existing one"
+    ),
+    "Редактировать SLD…": "Edit SLD…",
+    "Загрузить SLD выбранного стиля, отредактировать и сохранить": (
+        "Load the selected style SLD, edit it and save"
+    ),
+    "Копировать стиль…": "Copy style…",
+    "Создать копию выбранного стиля под новым именем": (
+        "Create a copy of the selected style under a new name"
+    ),
+    "Назначить по умолчанию…": "Set as default…",
+    "Назначить выбранный стиль стилем по умолчанию для слоя": (
+        "Set the selected style as the default style for a layer"
+    ),
+    "Предпросмотр стиля…": "Preview style…",
+    "Открыть предпросмотр стиля через WMS GetMap": (
+        "Open the style preview via WMS GetMap"
+    ),
+    "Редактирование SLD": "Edit SLD",
+    "Стиль: {}": "Style: {}",
+    "Сохранить": "Save",
+    "Имя нового стиля": "New style name",
+    "Имя стиля в GeoServer:": "GeoServer style name:",
+    "Рабочая область стиля": "Style workspace",
+    "Рабочая область (пусто — глобальный стиль):": (
+        "Workspace (empty for a global style):"
+    ),
+    "Перезапись стиля": "Overwrite style",
+    "Перезаписать стиль «{}», если он уже существует?": (
+        "Overwrite style “{}” if it already exists?"
+    ),
+    "ZGeo-GS — импорт стиля": "ZGeo-GS — import style",
+    "ZGeo-GS — редактирование стиля": "ZGeo-GS — edit style",
+    "ZGeo-GS — копирование стиля": "ZGeo-GS — copy style",
+    "ZGeo-GS — стиль": "ZGeo-GS — style",
+    "ZGeo-GS — стиль по умолчанию": "ZGeo-GS — default style",
+    "ZGeo-GS — предпросмотр стиля": "ZGeo-GS — style preview",
+    "Импорт стиля из SLD": "Import style from SLD",
+    "SLD (*.sld *.xml);;Все файлы (*)": "SLD (*.sld *.xml);;All files (*)",
+    "Не удалось прочитать файл SLD": "Failed to read the SLD file",
+    "Не удалось импортировать SLD": "Failed to import SLD",
+    "Не удалось загрузить SLD": "Failed to load SLD",
+    "Не удалось сохранить SLD": "Failed to save SLD",
+    "Не удалось скопировать стиль": "Failed to copy style",
+    "Выберите стиль в таблице для редактирования.": (
+        "Select a style in the table to edit."
+    ),
+    "Выберите стиль в таблице для копирования.": (
+        "Select a style in the table to copy."
+    ),
+    "Выберите стиль в таблице, чтобы назначить его по умолчанию.": (
+        "Select a style in the table to set it as default."
+    ),
+    "Выберите стиль в таблице для предпросмотра.": (
+        "Select a style in the table to preview."
+    ),
+    "Имя нового стиля:": "New style name:",
+    "Рабочая область нового стиля": "New style workspace",
+    "Стиль «{}» импортирован из SLD.": "Style “{}” was imported from SLD.",
+    "Стиль «{}» обновлён.": "Style “{}” was updated.",
+    "Стиль «{}» скопирован.": "Style “{}” was copied.",
+    "Нет загруженных слоёв, использующих выбранный стиль. Обновите вкладку «Слои».": (
+        "No loaded layers use the selected style. Refresh the “Layers” tab."
+    ),
+    "Выберите слой для предпросмотра стиля:": (
+        "Choose a layer to preview the style:"
+    ),
+    "Список слоёв ещё не загружен. Откройте вкладку «Слои» и повторите попытку.": (
+        "The layer list is not loaded yet. Open the “Layers” tab and try again."
+    ),
+    "Назначить стиль «{}» слою:": "Set style “{}” as default for layer:",
+    "Содержимое SLD должно быть строкой или байтами.": (
+        "SLD content must be a string or bytes."
+    ),
+    "Не удалось декодировать SLD как текст.": "Failed to decode SLD as text.",
+    "Файл SLD пуст.": "The SLD file is empty.",
+    "Файл SLD содержит HTML вместо XML.": (
+        "The SLD file contains HTML instead of XML."
+    ),
+    "Файл SLD не является XML.": "The SLD file is not XML.",
+    "SLD-стиль не найден (HTTP 404). Проверьте имя и рабочую область.": (
+        "SLD style was not found (HTTP 404). Check the name and workspace."
+    ),
+    "Слой не найден (HTTP 404). Проверьте имя и рабочую область.": (
+        "Layer was not found (HTTP 404). Check the name and workspace."
+    ),
 }
 
 
@@ -700,6 +810,16 @@ def _pattern_rules():
     add(
         r"^Непредвиденная ошибка: (.+)$",
         translated("Unexpected error: ", error_group=1),
+    )
+
+    def failed_add_layers(match: re.Match[str]) -> str:
+        return "Failed to add layers: {}: {}".format(
+            match.group(1), tr_text(match.group(2))
+        )
+
+    add(
+        r"^не удалось добавить слои: (.+?): (.+)$",
+        failed_add_layers,
     )
 
     def failed_add(match: re.Match[str]) -> str:
@@ -813,6 +933,26 @@ def _pattern_rules():
     add(r"^Не удалось получить WMTS capabilities: (.+)$", translated("Failed to load WMTS capabilities: ", error_group=1))
     add(r"^Не удалось очистить кэш слоя «(.+?)»: (.+)$", clear_cache_error)
     add(r"^Не удалось запустить seed кэша слоя «(.+?)»: (.+)$", seed_cache_error)
+    add(r"^добавлено слоёв \(([^)]+)\): (\d+)$", r"layers added (\1): \2")
+    add(
+        r"^стиль сохранён: (.+)$",
+        lambda match: "style saved: " + match.group(1),
+    )
+    add(
+        r"^стиль (.+) назначен слою (.+)$",
+        lambda match: "style {} set as default for layer {}".format(
+            match.group(1), match.group(2)
+        ),
+    )
+    add(
+        r"^не удалось назначить стиль: (.+)$",
+        translated("Failed to set default style: ", error_group=1),
+    )
+    add(r"^открыт предпросмотр: (.+)$", r"preview opened: \1")
+    add(
+        r"^не удалось открыть браузер для предпросмотра: (.+)$",
+        r"failed to open the browser for preview: \1",
+    )
     return rules
 
 

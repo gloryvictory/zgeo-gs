@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  quality:
+    name: Lint, tests and ZIP
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install development tools
+        run: python -m pip install --upgrade pip ruff coverage
+
+      - name: Ruff
+        run: python -m ruff check .
+
+      - name: Compile all Python files
+        run: python -m compileall -q .
+
+      - name: Unit tests with coverage
+        run: |
+          python -m coverage run --source=. -m unittest discover -s tests -p "test_*.py" -v
+          python -m coverage report -m
+          python -m coverage xml
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+          if-no-files-found: warn
+
+      - name: Build plugin ZIP
+        run: python scripts/build_zip.py
+
+      - name: Upload plugin ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: zgeo-gs-plugin
+          path: dist/zgeo-gs-*.zip
+          if-no-files-found: error
+
+  smoke:
+    name: Offscreen smoke (${{ matrix.label }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: quality
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: QGIS 3
+            image: qgis/qgis:3.44
+          - label: QGIS 4
+            image: qgis/qgis:4.4
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run offscreen QGIS smoke
+        run: |
+          docker run --rm \
+            --entrypoint bash \
+            -e QT_QPA_PLATFORM=offscreen \
+            -e PYTHONIOENCODING=utf-8 \
+            -e XDG_RUNTIME_DIR=/tmp/runtime-root \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace \
+            "${{ matrix.image }}" \
+            -lc '
+              set -e
+              mkdir -p "$XDG_RUNTIME_DIR"
+              export PYTHONPATH="/workspace:/usr/share/qgis/python:${PYTHONPATH:-}"
+              python3 -c "from qgis.core import Qgis; print(\"QGIS\", Qgis.QGIS_VERSION)"
+              python3 tests/qgis_smoke.py
+            '

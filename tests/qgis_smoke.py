@@ -1733,21 +1733,6 @@ panel.deleteLater()
 window.close()
 app.processEvents()
 
-if old_server is None:
-    settings.remove("zgeogs/server")
-else:
-    settings.setValue("zgeogs/server", old_server)
-if old_login is None:
-    settings.remove("zgeogs/login")
-else:
-    settings.setValue("zgeogs/login", old_login)
-if old_language is None:
-    settings.remove("zgeogs/language")
-    set_ui_language("ru")
-else:
-    settings.setValue("zgeogs/language", old_language)
-    set_ui_language(str(old_language))
-
 # Версия плагина отображается в заголовке панели, а не главного окна QGIS
 assert panel.windowTitle() == "ZGeo-GS — GeoServer {}".format(
     plugin_version
@@ -1788,6 +1773,21 @@ assert title_window.windowTitle() == "Проект — QGIS", (
 title_window.close()
 title_window.deleteLater()
 app.processEvents()
+
+if old_server is None:
+    settings.remove("zgeogs/server")
+else:
+    settings.setValue("zgeogs/server", old_server)
+if old_login is None:
+    settings.remove("zgeogs/login")
+else:
+    settings.setValue("zgeogs/login", old_login)
+if old_language is None:
+    settings.remove("zgeogs/language")
+    set_ui_language("ru")
+else:
+    settings.setValue("zgeogs/language", old_language)
+    set_ui_language(str(old_language))
 
 app.exitQgis()
 print("ZGeo-GS QGIS smoke test: OK", flush=True)
